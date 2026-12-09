@@ -1,0 +1,138 @@
+import {
+  CanActivate,
+  ExecutionContext,
+  ForbiddenException,
+  Injectable,
+  SetMetadata,
+  UnauthorizedException,
+} from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import { createHmac } from 'node:crypto';
+import type { Request } from 'express';
+import { canPerformAction } from './rbac.js';
+import { StorageService } from './storage.service.js';
+import type { RbacAction, RbacFunction, StakeholderRole, UserAccount } from './types.js';
+
+export interface AuthenticatedContext {
+  user: UserAccount;
+  effectiveRole: StakeholderRole;
+  authorisedUnitIds: string[];
+  delegatedFromUserIds: string[];
+}
+
+export interface RequestWithAuth extends Request {
+  auth?: AuthenticatedContext;
+}
+
+const SESSION_SECRET = process.env.PTERP_SESSION_SECRET ?? 'gidc-pt-system-2026-hmac-secret';
+
+export function signSessionToken(userId: string): string {
+  const issuedAt = Date.now().toString();
+  const payload = `${userId}.${issuedAt}`;
+  const sig = createHmac('sha256', SESSION_SECRET).update(payload).digest('hex');
+  return Buffer.from(`${payload}.${sig}`).toString('base64url');
+}
+
+export function verifySessionToken(token: string): string | null {
+  try {
+    const decoded = Buffer.from(token, 'base64url').toString('utf-8');
+    const parts = decoded.split('.');
+    if (parts.length !== 3) return null;
+    const [userId, issuedAt, sig] = parts;
+    const expected = createHmac('sha256', SESSION_SECRET)
+      .update(`${userId}.${issuedAt}`)
+      .digest('hex');
+    if (sig !== expected) return null;
+    return userId;
+  } catch {
+    return null;
+  }
+}
+
+export const REQUIRE_PERMISSION_KEY = 'require_permission';
+export interface RequiredPermission {
+  fn: RbacFunction;
+  actions: RbacAction[];
+}
+export const RequirePermission = (fn: RbacFunction, actions: RbacAction[]) =>
+  SetMetadata(REQUIRE_PERMISSION_KEY, { fn, actions } satisfies RequiredPermission);
+
+export const ALLOW_ROLES_KEY = 'allow_roles';
+export const AllowRoles = (...roles: StakeholderRole[]) => SetMetadata(ALLOW_ROLES_KEY, roles);
+
+@Injectable()
+export class SessionAuthGuard implements CanActivate {
+  constructor(
+    private readonly storage: StorageService,
+    private readonly reflector: Reflector,
+  ) {}
+
+  canActivate(context: ExecutionContext): boolean {
+    const req = context.switchToHttp().getRequest<RequestWithAuth>();
+    const rawHeader =
+      (req.headers['x-session-token'] as string | undefined) ??
+      req.headers.authorization?.replace(/^Bearer\s+/i, '');
+
+    if (!rawHeader) {
+      throw new UnauthorizedException('Missing authentication session token');
+    }
+
+    const userId = verifySessionToken(rawHeader);
+    if (!userId) {
+      throw new UnauthorizedException('Invalid or expired session token');
+    }
+
+    const user = this.storage.db.users.find((u) => u.id === userId);
+    if (!user || !user.active || user.locked) {
+      throw new UnauthorizedException('User account is inactive or locked');
+    }
+
+    const today = new Date().toISOString().slice(0, 10);
+    const authorisedUnitIds: string[] = [];
+    if (user.role === 'UNIT' && user.unitId) {
+      authorisedUnitIds.push(user.unitId);
+    } else if (user.role === 'ASSOCIATE') {
+      for (const auth of this.storage.db.associateAuthorisations) {
+        if (
+          auth.associateUserId === user.id &&
+          auth.status === 'ACTIVE' &&
+          auth.validFrom <= today &&
+          auth.validTo >= today
+        ) {
+          authorisedUnitIds.push(auth.unitId);
+        }
+      }
+    }
+
+    const delegatedFromUserIds = this.storage.db.officerDelegations
+      .filter((d) => d.toUserId === user.id && d.status === 'ACTIVE' && d.validFrom <= today && d.validTo >= today)
+      .map((d) => d.fromUserId);
+
+    req.auth = {
+      user,
+      effectiveRole: user.role,
+      authorisedUnitIds,
+      delegatedFromUserIds,
+    };
+
+    const allowedRoles = this.reflector.getAllAndOverride<StakeholderRole[]>(ALLOW_ROLES_KEY, [
+      context.getHandler(),
+      context.getClass(),
+    ]);
+    if (allowedRoles && allowedRoles.length > 0 && !allowedRoles.includes(user.role)) {
+      throw new ForbiddenException(`Role ${user.role} is not permitted for this operation`);
+    }
+
+    const reqPerm = this.reflector.getAllAndOverride<RequiredPermission>(REQUIRE_PERMISSION_KEY, [
+      context.getHandler(),
+      context.getClass(),
+    ]);
+    if (reqPerm && !canPerformAction(user.role, reqPerm.fn, reqPerm.actions)) {
+      throw new ForbiddenException(
+        `Role ${user.role} lacks ${reqPerm.actions.join('/')} permission for ${reqPerm.fn}`,
+      );
+    }
+
+    return true;
+  }
+}

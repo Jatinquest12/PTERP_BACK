@@ -1,0 +1,1945 @@
+{
+  "users": [
+    {
+      "id": "usr-unit-1",
+      "username": "unit.snd042",
+      "password": "Password@123",
+      "fullName": "Aarav Shah",
+      "role": "UNIT",
+      "subRole": "SIGNATORY",
+      "unitId": "UNIT-SND-042",
+      "email": "signatory@apexprecision.in",
+      "mobile": "9825011042",
+      "designation": "Director & Authorised Signatory",
+      "active": true,
+      "locked": false,
+      "failedAttempts": 0,
+      "lastLoginAt": "2026-12-09T12:34:03.283Z",
+      "createdAt": "2026-01-10T09:00:00.000Z"
+    },
+    {
+      "id": "usr-unit-1-pay",
+      "username": "payroll.snd042",
+      "password": "Password@123",
+      "fullName": "Priya Joshi",
+      "role": "UNIT",
+      "subRole": "PAYROLL_HR",
+      "unitId": "UNIT-SND-042",
+      "email": "payroll@apexprecision.in",
+      "mobile": "9825011043",
+      "designation": "HR & Payroll Manager",
+      "active": true,
+      "locked": false,
+      "failedAttempts": 0,
+      "createdAt": "2026-01-12T09:00:00.000Z"
+    },
+    {
+      "id": "usr-unit-2",
+      "username": "unit.ank118",
+      "password": "Password@123",
+      "fullName": "Bhavesh Desai",
+      "role": "UNIT",
+      "subRole": "SIGNATORY",
+      "unitId": "UNIT-ANK-118",
+      "email": "compliance@narmadapolymers.in",
+      "mobile": "9825011118",
+      "designation": "Managing Partner",
+      "active": true,
+      "locked": false,
+      "failedAttempts": 0,
+      "createdAt": "2026-01-15T09:00:00.000Z"
+    },
+    {
+      "id": "usr-assoc-1",
+      "username": "ca.mehta",
+      "password": "Password@123",
+      "fullName": "CA Rajesh Mehta",
+      "role": "ASSOCIATE",
+      "email": "rmehta@mehtacotax.in",
+      "mobile": "9898022001",
+      "designation": "Chartered Accountant & Tax Consultant",
+      "active": true,
+      "locked": false,
+      "failedAttempts": 0,
+      "lastLoginAt": "2026-12-01T10:00:00.000Z",
+      "createdAt": "2026-01-05T09:00:00.000Z"
+    },
+    {
+      "id": "usr-pto-1",
+      "username": "pto.ahd",
+      "password": "Password@123",
+      "fullName": "J. K. Desai",
+      "role": "PT_OFFICER",
+      "jurisdictionId": "JUR-AHD",
+      "region": "Central Gujarat",
+      "email": "jk.desai@gidc-pt.gov.in",
+      "mobile": "9979010101",
+      "designation": "PT Inspector & Assessing Officer (Sanand)",
+      "active": true,
+      "locked": false,
+      "failedAttempts": 0,
+      "lastLoginAt": "2026-12-09T12:27:43.544Z",
+      "createdAt": "2026-01-01T09:00:00.000Z"
+    },
+    {
+      "id": "usr-pto-2",
+      "username": "pto.bhr",
+      "password": "Password@123",
+      "fullName": "S. M. Trivedi",
+      "role": "PT_OFFICER",
+      "jurisdictionId": "JUR-BHR",
+      "region": "South Gujarat",
+      "email": "sm.trivedi@gidc-pt.gov.in",
+      "mobile": "9979010102",
+      "designation": "PT Assessing Officer (Ankleshwar-Dahej)",
+      "active": true,
+      "locked": false,
+      "failedAttempts": 0,
+      "createdAt": "2026-01-01T09:00:00.000Z"
+    },
+    {
+      "id": "usr-appellate-1",
+      "username": "appeal.auth",
+      "password": "Password@123",
+      "fullName": "Dr. Meena Parekh, IAS",
+      "role": "APPELLATE_AUTHORITY",
+      "region": "Statewide",
+      "email": "appellate@gidc-pt.gov.in",
+      "mobile": "9979010201",
+      "designation": "Joint Commissioner (Appellate Authority)",
+      "active": true,
+      "locked": false,
+      "failedAttempts": 0,
+      "createdAt": "2026-01-01T09:00:00.000Z"
+    },
+    {
+      "id": "usr-gidc-admin-1",
+      "username": "gidc.ho",
+      "password": "Password@123",
+      "fullName": "V. R. Solanki",
+      "role": "GIDC_ADMIN_OFFICER",
+      "region": "All Regions",
+      "email": "vr.solanki@gidc.gov.in",
+      "mobile": "9979010301",
+      "designation": "Regional & Head Office Compliance Officer",
+      "active": true,
+      "locked": false,
+      "failedAttempts": 0,
+      "createdAt": "2026-01-01T09:00:00.000Z"
+    },
+    {
+      "id": "usr-accounts-1",
+      "username": "accounts.ho",
+      "password": "Password@123",
+      "fullName": "Hetal Bhatt",
+      "role": "ACCOUNTS_OFFICER",
+      "region": "State Treasury Desk",
+      "email": "accounts@gidc-pt.gov.in",
+      "mobile": "9979010401",
+      "designation": "Senior Accounts & GRAS Reconciliation Officer",
+      "active": true,
+      "locked": false,
+      "failedAttempts": 0,
+      "createdAt": "2026-01-01T09:00:00.000Z"
+    },
+    {
+      "id": "usr-auditor-1",
+      "username": "leadership.audit",
+      "password": "Password@123",
+      "fullName": "C. N. Jadeja",
+      "role": "LEADERSHIP_AUDITOR",
+      "region": "All Regions",
+      "email": "audit.md@gidc.gov.in",
+      "mobile": "9979010501",
+      "designation": "Managing Director & Audit Oversight",
+      "active": true,
+      "locked": false,
+      "failedAttempts": 0,
+      "createdAt": "2026-01-01T09:00:00.000Z"
+    },
+    {
+      "id": "usr-admin-1",
+      "username": "sysadmin.1",
+      "password": "Password@123",
+      "fullName": "Kiran Patel",
+      "role": "SYSTEM_ADMIN",
+      "email": "kiran.it@gidc-pt.gov.in",
+      "mobile": "9979010601",
+      "designation": "System Administrator (Rule Maker)",
+      "active": true,
+      "locked": false,
+      "failedAttempts": 0,
+      "createdAt": "2026-01-01T09:00:00.000Z"
+    },
+    {
+      "id": "usr-admin-2",
+      "username": "sysadmin.2",
+      "password": "Password@123",
+      "fullName": "Devika Nair",
+      "role": "SYSTEM_ADMIN",
+      "email": "devika.nodal@gidc-pt.gov.in",
+      "mobile": "9979010602",
+      "designation": "Nodal IT Approver (Rule Checker)",
+      "active": true,
+      "locked": false,
+      "failedAttempts": 0,
+      "createdAt": "2026-01-01T09:00:00.000Z"
+    },
+    {
+      "id": "usr-helpdesk-1",
+      "username": "helpdesk.1",
+      "password": "Password@123",
+      "fullName": "Rohan Chauhan",
+      "role": "HELPDESK",
+      "email": "support@gidc-pt.gov.in",
+      "mobile": "18002334432",
+      "designation": "Helpdesk Support Executive",
+      "active": true,
+      "locked": false,
+      "failedAttempts": 0,
+      "createdAt": "2026-01-01T09:00:00.000Z"
+    }
+  ],
+  "associateAuthorisations": [
+    {
+      "id": "AUTH-001",
+      "unitId": "UNIT-SND-042",
+      "associateUserId": "usr-assoc-1",
+      "associateName": "CA Rajesh Mehta",
+      "services": [
+        "EMPLOYEE_MASTER",
+        "RETURN_PREPARATION",
+        "PAYMENT_PREP",
+        "REFUND_PREP",
+        "SCRUTINY_REPLY"
+      ],
+      "validFrom": "2026-04-01",
+      "validTo": "2027-03-31",
+      "status": "ACTIVE",
+      "eSignRef": "ESIGN-UNIT1-99421",
+      "approvedBy": "usr-unit-1",
+      "approvedAt": "2026-04-01T10:00:00.000Z",
+      "createdAt": "2026-04-01T09:30:00.000Z"
+    },
+    {
+      "id": "AUTH-002",
+      "unitId": "UNIT-ANK-118",
+      "associateUserId": "usr-assoc-1",
+      "associateName": "CA Rajesh Mehta",
+      "services": [
+        "EMPLOYEE_MASTER",
+        "RETURN_PREPARATION",
+        "SCRUTINY_REPLY"
+      ],
+      "validFrom": "2026-04-01",
+      "validTo": "2027-03-31",
+      "status": "ACTIVE",
+      "eSignRef": "ESIGN-UNIT2-88210",
+      "approvedBy": "usr-unit-2",
+      "approvedAt": "2026-04-02T11:00:00.000Z",
+      "createdAt": "2026-04-02T10:30:00.000Z"
+    }
+  ],
+  "officerDelegations": [
+    {
+      "id": "DEL-001",
+      "fromUserId": "usr-pto-1",
+      "fromUserName": "J. K. Desai",
+      "toUserId": "usr-pto-2",
+      "toUserName": "S. M. Trivedi",
+      "role": "PT_OFFICER",
+      "jurisdictionId": "JUR-AHD",
+      "validFrom": "2026-12-20",
+      "validTo": "2026-12-26",
+      "reason": "Scheduled winter training workshop at SPIPA",
+      "status": "ACTIVE",
+      "createdAt": "2026-12-01T08:00:00.000Z"
+    }
+  ],
+  "loginActivities": [
+    {
+      "id": "LOG-1796819643283",
+      "userId": "usr-unit-1",
+      "username": "unit.snd042",
+      "role": "UNIT",
+      "action": "LOGIN_SUCCESS",
+      "ipAddress": "127.0.0.1",
+      "timestamp": "2026-12-09T12:34:03.283Z",
+      "details": "Authenticated via Password + OTP 2FA"
+    },
+    {
+      "id": "LOG-1796819642336",
+      "userId": "usr-unit-1",
+      "username": "unit.snd042",
+      "role": "UNIT",
+      "action": "LOGIN_OTP_SENT",
+      "ipAddress": "127.0.0.1",
+      "timestamp": "2026-12-09T12:34:02.336Z",
+      "details": "2FA OTP dispatched to 98XXXXXX42"
+    },
+    {
+      "id": "LOG-1796819263545",
+      "userId": "usr-pto-1",
+      "username": "pto.ahd",
+      "role": "PT_OFFICER",
+      "action": "LOGIN_SUCCESS",
+      "ipAddress": "127.0.0.1",
+      "timestamp": "2026-12-09T12:27:43.544Z",
+      "details": "Authenticated via Role Evaluation Switcher"
+    },
+    {
+      "id": "LOG-101",
+      "userId": "usr-unit-1",
+      "username": "unit.snd042",
+      "role": "UNIT",
+      "action": "LOGIN_SUCCESS",
+      "ipAddress": "103.24.112.18",
+      "timestamp": "2026-12-09T09:10:00.000Z",
+      "details": "Verified via Password + Mobile OTP 2FA"
+    },
+    {
+      "id": "LOG-102",
+      "userId": "usr-pto-1",
+      "username": "pto.ahd",
+      "role": "PT_OFFICER",
+      "action": "LOGIN_SUCCESS",
+      "ipAddress": "10.192.44.12",
+      "timestamp": "2026-12-09T09:35:00.000Z",
+      "details": "Officer portal login via MFA token"
+    }
+  ],
+  "estates": [
+    {
+      "id": "EST-SND2",
+      "code": "SND-II",
+      "nameEn": "Sanand-II Industrial Estate",
+      "nameGu": "સાણંદ-૨ ઔદ્યોગિક વસાહત",
+      "region": "Central Gujarat",
+      "jurisdictionId": "JUR-AHD",
+      "district": "Ahmedabad"
+    },
+    {
+      "id": "EST-ANK",
+      "code": "ANK",
+      "nameEn": "Ankleshwar GIDC Estate",
+      "nameGu": "અંકલેશ્વર જીઆઈડીસી વસાહત",
+      "region": "South Gujarat",
+      "jurisdictionId": "JUR-BHR",
+      "district": "Bharuch"
+    },
+    {
+      "id": "EST-VAP",
+      "code": "VAP",
+      "nameEn": "Vapi Industrial Estate",
+      "nameGu": "વાપી ઔદ્યોગિક વસાહત",
+      "region": "South Gujarat",
+      "jurisdictionId": "JUR-VAP",
+      "district": "Valsad"
+    },
+    {
+      "id": "EST-DHJ",
+      "code": "DHJ",
+      "nameEn": "Dahej PCPIR Estate",
+      "nameGu": "દહેજ પીસીપીઆઈઆર વસાહત",
+      "region": "South Gujarat",
+      "jurisdictionId": "JUR-BHR",
+      "district": "Bharuch"
+    },
+    {
+      "id": "EST-VTV",
+      "code": "VTV",
+      "nameEn": "Vatva Industrial Estate",
+      "nameGu": "વટવા ઔદ્યોગિક વસાહત",
+      "region": "Central Gujarat",
+      "jurisdictionId": "JUR-AHD",
+      "district": "Ahmedabad"
+    }
+  ],
+  "jurisdictions": [
+    {
+      "id": "JUR-AHD",
+      "code": "AHD-W",
+      "nameEn": "Ahmedabad & Sanand Circle",
+      "nameGu": "અમદાવાદ અને સાણંદ વર્તુળ",
+      "region": "Central Gujarat",
+      "officerUserIds": [
+        "usr-pto-1"
+      ]
+    },
+    {
+      "id": "JUR-BHR",
+      "code": "BHR-S",
+      "nameEn": "Bharuch, Ankleshwar & Dahej Circle",
+      "nameGu": "ભરૂચ, અંકલેશ્વર અને દહેજ વર્તુળ",
+      "region": "South Gujarat",
+      "officerUserIds": [
+        "usr-pto-2"
+      ]
+    },
+    {
+      "id": "JUR-VAP",
+      "code": "VAP-S",
+      "nameEn": "Valsad & Vapi Circle",
+      "nameGu": "વલસાડ અને વાપી વર્તુળ",
+      "region": "South Gujarat",
+      "officerUserIds": [
+        "usr-pto-2"
+      ]
+    }
+  ],
+  "units": [
+    {
+      "id": "UNIT-SND-042",
+      "gidcUnitId": "GIDC-SND-042",
+      "name": "Apex Precision Engineering Pvt. Ltd.",
+      "estateId": "EST-SND2",
+      "plotNo": "Plot E-42, Phase II",
+      "jurisdictionId": "JUR-AHD",
+      "pan": "AABCA4821K",
+      "constitution": "PRIVATE_LIMITED",
+      "ptrcNumber": "PTRC-GJ-AHD-2024-0042",
+      "registeredHeadcount": 5,
+      "address": "Plot E-42, Sanand-II GIDC Industrial Estate, Ahmedabad - 382110",
+      "bankAccountMasked": "XXXXXX4821",
+      "ifsc": "SBIN0004821",
+      "authorisedSignatoryName": "Aarav Shah",
+      "authorisedSignatoryMobile": "9825011042",
+      "authorisedSignatoryEmail": "signatory@apexprecision.in",
+      "verifiedFirstLogin": true,
+      "status": "ACTIVE"
+    },
+    {
+      "id": "UNIT-ANK-118",
+      "gidcUnitId": "GIDC-ANK-118",
+      "name": "Narmada Polymers & Chemicals LLP",
+      "estateId": "EST-ANK",
+      "plotNo": "Plot 118/B, Chemical Zone",
+      "jurisdictionId": "JUR-BHR",
+      "pan": "AAEFN7392M",
+      "constitution": "LLP",
+      "ptrcNumber": "PTRC-GJ-BHR-2023-0118",
+      "ptecNumber": "PTEC-GJ-BHR-2023-0911",
+      "registeredHeadcount": 14,
+      "address": "Plot 118/B, GIDC Estate Ankleshwar, Bharuch - 393002",
+      "bankAccountMasked": "XXXXXX7392",
+      "ifsc": "BOB0ANK0118",
+      "authorisedSignatoryName": "Bhavesh Desai",
+      "authorisedSignatoryMobile": "9825011118",
+      "authorisedSignatoryEmail": "compliance@narmadapolymers.in",
+      "verifiedFirstLogin": true,
+      "status": "ACTIVE"
+    },
+    {
+      "id": "UNIT-VAP-205",
+      "gidcUnitId": "GIDC-VAP-205",
+      "name": "Saurashtra Textiles & Dyeing Co.",
+      "estateId": "EST-VAP",
+      "plotNo": "Plot 205, Phase III",
+      "jurisdictionId": "JUR-VAP",
+      "pan": "AADCS5104P",
+      "constitution": "PARTNERSHIP",
+      "ptrcNumber": "PTRC-GJ-VAP-2022-0205",
+      "registeredHeadcount": 18,
+      "address": "Plot 205, Phase III, GIDC Vapi, Valsad - 396195",
+      "bankAccountMasked": "XXXXXX5104",
+      "ifsc": "HDFC0000205",
+      "authorisedSignatoryName": "Manish Patel",
+      "authorisedSignatoryMobile": "9825022205",
+      "authorisedSignatoryEmail": "accounts@saurashtratex.in",
+      "verifiedFirstLogin": true,
+      "status": "ACTIVE"
+    },
+    {
+      "id": "UNIT-DHJ-309",
+      "gidcUnitId": "GIDC-DHJ-309",
+      "name": "Gujarat Agro Process Works",
+      "estateId": "EST-DHJ",
+      "plotNo": "Plot D-309, Dahej SEZ",
+      "jurisdictionId": "JUR-BHR",
+      "pan": "AABCG8821R",
+      "constitution": "PROPRIETORSHIP",
+      "registeredHeadcount": 9,
+      "address": "Plot D-309, GIDC Dahej, Bharuch - 392130",
+      "bankAccountMasked": "XXXXXX8821",
+      "ifsc": "ICIC0000309",
+      "authorisedSignatoryName": "Nitin Parmar",
+      "authorisedSignatoryMobile": "9825033309",
+      "authorisedSignatoryEmail": "nitin@gujaratagro.in",
+      "verifiedFirstLogin": false,
+      "status": "PENDING_REG"
+    }
+  ],
+  "unitLedgers": [
+    {
+      "unitId": "UNIT-SND-042",
+      "creditBalance": 0
+    },
+    {
+      "unitId": "UNIT-ANK-118",
+      "creditBalance": 0
+    },
+    {
+      "unitId": "UNIT-VAP-205",
+      "creditBalance": 0
+    },
+    {
+      "unitId": "UNIT-DHJ-309",
+      "creditBalance": 0
+    }
+  ],
+  "ruleVersions": [
+    {
+      "id": "RULE-2025-V1",
+      "version": "v2025.1 (Notified Gujarat PT)",
+      "effectiveFrom": "2025-04-01",
+      "status": "ACTIVE",
+      "annualCap": 2500,
+      "partMonthMinDays": 15,
+      "roundingMode": "NEAREST_RUPEE",
+      "slabs": [
+        {
+          "id": "SLB-1",
+          "category": "PTRC_SALARIED",
+          "gender": "ALL",
+          "lowerLimit": 0,
+          "upperLimit": 12000,
+          "monthlyTax": 0
+        },
+        {
+          "id": "SLB-2",
+          "category": "PTRC_SALARIED",
+          "gender": "ALL",
+          "lowerLimit": 12001,
+          "upperLimit": 9999999,
+          "monthlyTax": 200
+        },
+        {
+          "id": "SLB-3",
+          "category": "PTEC_DIRECTOR",
+          "gender": "ALL",
+          "lowerLimit": 0,
+          "upperLimit": 9999999,
+          "monthlyTax": 0,
+          "annualFixedTax": 2500
+        },
+        {
+          "id": "SLB-4",
+          "category": "PTEC_PARTNER",
+          "gender": "ALL",
+          "lowerLimit": 0,
+          "upperLimit": 9999999,
+          "monthlyTax": 0,
+          "annualFixedTax": 2500
+        },
+        {
+          "id": "SLB-5",
+          "category": "PTEC_SELF_EMPLOYED",
+          "gender": "ALL",
+          "lowerLimit": 0,
+          "upperLimit": 9999999,
+          "monthlyTax": 0,
+          "annualFixedTax": 2500
+        }
+      ],
+      "payHeads": [
+        {
+          "code": "BASIC",
+          "labelEn": "Basic Pay",
+          "labelGu": "મૂળ પગાર",
+          "ptLiable": true
+        },
+        {
+          "code": "DA",
+          "labelEn": "Dearness Allowance (DA)",
+          "labelGu": "મોંઘવારી ભથ્થું",
+          "ptLiable": true
+        },
+        {
+          "code": "HRA",
+          "labelEn": "House Rent Allowance (HRA)",
+          "labelGu": "મકાન ભાડા ભથ્થું",
+          "ptLiable": true
+        },
+        {
+          "code": "BONUS",
+          "labelEn": "Monthly Bonus / Incentive",
+          "labelGu": "માસિક બોનસ",
+          "ptLiable": true
+        },
+        {
+          "code": "OTHER",
+          "labelEn": "Other Taxable Allowances",
+          "labelGu": "અન્ય કરપાત્ર ભથ્થાં",
+          "ptLiable": true
+        }
+      ],
+      "exemptions": [
+        {
+          "code": "SENIOR_65",
+          "labelEn": "Senior Citizen (Age 65+)",
+          "labelGu": "વરિષ્ઠ નાગરિક (૬૫+ વર્ષ)",
+          "requiredDocument": "Age Proof / Aadhaar"
+        },
+        {
+          "code": "DISABILITY_40",
+          "labelEn": "Person with Benchmark Disability (>=40%)",
+          "labelGu": "દિવ્યાંગ વ્યક્તિ (૪૦% કે વધુ)",
+          "requiredDocument": "UDID / Civil Surgeon Certificate"
+        },
+        {
+          "code": "ARMED_FORCES",
+          "labelEn": "Armed Forces / Paramilitary Personnel",
+          "labelGu": "સશસ્ત્ર દળોના કર્મચારી",
+          "requiredDocument": "Service Identity Certificate"
+        }
+      ],
+      "dueDates": [
+        {
+          "returnType": "MONTHLY",
+          "dueDayOfMonth": 15,
+          "graceDays": 0
+        },
+        {
+          "returnType": "ANNUAL",
+          "dueDayOfMonth": 30,
+          "annualDueMonth": 4,
+          "graceDays": 5
+        },
+        {
+          "returnType": "PTEC_ANNUAL",
+          "dueDayOfMonth": 30,
+          "annualDueMonth": 9,
+          "graceDays": 0
+        }
+      ],
+      "lateFeeInterest": {
+        "lateFeeBasis": "PER_MONTH",
+        "lateFeeRate": 200,
+        "lateFeeMin": 200,
+        "lateFeeMax": 2000,
+        "interestRatePercentPerMonth": 1.5
+      },
+      "formChallanCodes": {
+        "ptrcFormName": "Form 1 (PTRC Registration)",
+        "ptecFormName": "Form 2 (PTEC Enrolment)",
+        "returnFormName": "Form 5 (Monthly PT Return)",
+        "challanHeadCode": "0028-00-107-01 (Gujarat PT)"
+      },
+      "riskRules": [
+        {
+          "id": "RR-1",
+          "code": "HEADCOUNT_DROP",
+          "name": "Headcount Drop > 25% vs Registration / Previous Period",
+          "enabled": true,
+          "thresholdPercent": 25,
+          "severity": "HIGH"
+        },
+        {
+          "id": "RR-2",
+          "code": "REPEATED_NIL",
+          "name": "3+ Consecutive Nil Returns",
+          "enabled": true,
+          "thresholdCount": 3,
+          "severity": "MEDIUM"
+        },
+        {
+          "id": "RR-3",
+          "code": "PAYMENT_MISMATCH",
+          "name": "Return Filed Without Full Challan Settlement",
+          "enabled": true,
+          "severity": "HIGH"
+        },
+        {
+          "id": "RR-4",
+          "code": "REPEATED_LATE",
+          "name": "Repeated Late Filing (>=2 periods)",
+          "enabled": true,
+          "thresholdCount": 2,
+          "severity": "MEDIUM"
+        }
+      ],
+      "preparedBy": "usr-admin-1",
+      "preparedAt": "2026-04-01T09:00:00.000Z",
+      "approvedBy": "usr-admin-2",
+      "approvedAt": "2026-04-01T11:30:00.000Z",
+      "changeNote": "Initial Gujarat PT Act notified rule tables aligned to SOW test pack"
+    },
+    {
+      "id": "RULE-2026-DRAFT",
+      "version": "v2026.2 (Proposed Budget Revision)",
+      "effectiveFrom": "2026-10-01",
+      "status": "PENDING_APPROVAL",
+      "annualCap": 2500,
+      "partMonthMinDays": 15,
+      "roundingMode": "NEAREST_RUPEE",
+      "slabs": [
+        {
+          "id": "SLB-2026-1",
+          "category": "PTRC_SALARIED",
+          "gender": "ALL",
+          "lowerLimit": 0,
+          "upperLimit": 15000,
+          "monthlyTax": 0
+        },
+        {
+          "id": "SLB-2026-2",
+          "category": "PTRC_SALARIED",
+          "gender": "ALL",
+          "lowerLimit": 15001,
+          "upperLimit": 9999999,
+          "monthlyTax": 200
+        },
+        {
+          "id": "SLB-2026-3",
+          "category": "PTEC_DIRECTOR",
+          "gender": "ALL",
+          "lowerLimit": 0,
+          "upperLimit": 9999999,
+          "monthlyTax": 0,
+          "annualFixedTax": 2500
+        }
+      ],
+      "payHeads": [
+        {
+          "code": "BASIC",
+          "labelEn": "Basic Pay",
+          "labelGu": "મૂળ પગાર",
+          "ptLiable": true
+        },
+        {
+          "code": "DA",
+          "labelEn": "Dearness Allowance (DA)",
+          "labelGu": "મોંઘવારી ભથ્થું",
+          "ptLiable": true
+        },
+        {
+          "code": "HRA",
+          "labelEn": "House Rent Allowance (HRA)",
+          "labelGu": "મકાન ભાડા ભથ્થું",
+          "ptLiable": true
+        },
+        {
+          "code": "BONUS",
+          "labelEn": "Monthly Bonus / Incentive",
+          "labelGu": "માસિક બોનસ",
+          "ptLiable": true
+        },
+        {
+          "code": "OTHER",
+          "labelEn": "Other Taxable Allowances",
+          "labelGu": "અન્ય કરપાત્ર ભથ્થાં",
+          "ptLiable": true
+        }
+      ],
+      "exemptions": [
+        {
+          "code": "SENIOR_65",
+          "labelEn": "Senior Citizen (Age 65+)",
+          "labelGu": "વરિષ્ઠ નાગરિક (૬૫+ વર્ષ)",
+          "requiredDocument": "Age Proof / Aadhaar"
+        },
+        {
+          "code": "DISABILITY_40",
+          "labelEn": "Person with Benchmark Disability (>=40%)",
+          "labelGu": "દિવ્યાંગ વ્યક્તિ (૪૦% કે વધુ)",
+          "requiredDocument": "UDID / Civil Surgeon Certificate"
+        }
+      ],
+      "dueDates": [
+        {
+          "returnType": "MONTHLY",
+          "dueDayOfMonth": 15,
+          "graceDays": 2
+        },
+        {
+          "returnType": "ANNUAL",
+          "dueDayOfMonth": 30,
+          "annualDueMonth": 4,
+          "graceDays": 5
+        },
+        {
+          "returnType": "PTEC_ANNUAL",
+          "dueDayOfMonth": 30,
+          "annualDueMonth": 9,
+          "graceDays": 0
+        }
+      ],
+      "lateFeeInterest": {
+        "lateFeeBasis": "PER_MONTH",
+        "lateFeeRate": 250,
+        "lateFeeMin": 250,
+        "lateFeeMax": 2500,
+        "interestRatePercentPerMonth": 1.5
+      },
+      "formChallanCodes": {
+        "ptrcFormName": "Form 1 (PTRC Registration)",
+        "ptecFormName": "Form 2 (PTEC Enrolment)",
+        "returnFormName": "Form 5 (Monthly PT Return)",
+        "challanHeadCode": "0028-00-107-01 (Gujarat PT)"
+      },
+      "riskRules": [
+        {
+          "id": "RR-1",
+          "code": "HEADCOUNT_DROP",
+          "name": "Headcount Drop > 25% vs Registration / Previous Period",
+          "enabled": true,
+          "thresholdPercent": 25,
+          "severity": "HIGH"
+        },
+        {
+          "id": "RR-2",
+          "code": "REPEATED_NIL",
+          "name": "3+ Consecutive Nil Returns",
+          "enabled": true,
+          "thresholdCount": 3,
+          "severity": "MEDIUM"
+        }
+      ],
+      "preparedBy": "usr-admin-1",
+      "preparedAt": "2026-12-05T11:00:00.000Z",
+      "changeNote": "Proposed exemption threshold hike from Rs 12,000 to Rs 15,000 (awaiting Checker approval)"
+    }
+  ],
+  "registrations": [
+    {
+      "id": "REG-2026-001",
+      "applicationNo": "APP-PTRC-2026-0042",
+      "type": "PTRC",
+      "unitId": "UNIT-SND-042",
+      "unitName": "Apex Precision Engineering Pvt. Ltd.",
+      "applicantName": "Aarav Shah",
+      "pan": "AABCA4821K",
+      "constitution": "PRIVATE_LIMITED",
+      "estateId": "EST-SND2",
+      "jurisdictionId": "JUR-AHD",
+      "address": "Plot E-42, Sanand-II GIDC Industrial Estate, Ahmedabad - 382110",
+      "headcount": 5,
+      "bankAccount": "309128474821",
+      "ifsc": "SBIN0004821",
+      "signatoryName": "Aarav Shah",
+      "documents": [
+        {
+          "docType": "PAN_CARD",
+          "fileName": "apex_pan_certificate.pdf",
+          "fileSizeKb": 245,
+          "mimeType": "application/pdf",
+          "uploadedAt": "2026-04-02T10:00:00.000Z"
+        },
+        {
+          "docType": "GIDC_ALLOTMENT",
+          "fileName": "gidc_plot_e42_allotment.pdf",
+          "fileSizeKb": 512,
+          "mimeType": "application/pdf",
+          "uploadedAt": "2026-04-02T10:02:00.000Z"
+        }
+      ],
+      "status": "APPROVED",
+      "slaDeadline": "2026-04-09T18:00:00.000Z",
+      "assignedOfficerId": "usr-pto-1",
+      "preparedBy": "usr-unit-1",
+      "approvedBy": "usr-pto-1",
+      "certificateNo": "PTRC-GJ-AHD-2024-0042",
+      "qrCodeToken": "QR-PTRC-SND042",
+      "timeline": [
+        {
+          "at": "2026-04-02T10:05:00.000Z",
+          "actorId": "usr-unit-1",
+          "actorName": "Aarav Shah",
+          "action": "SUBMITTED",
+          "note": "PTRC application submitted with GIDC allotment and PAN documents"
+        },
+        {
+          "at": "2026-04-04T15:20:00.000Z",
+          "actorId": "usr-pto-1",
+          "actorName": "J. K. Desai (PT Officer)",
+          "action": "APPROVED",
+          "note": "Verified against GIDC master and PAN; PTRC certificate issued"
+        }
+      ],
+      "createdAt": "2026-04-02T10:05:00.000Z"
+    },
+    {
+      "id": "REG-2026-002",
+      "applicationNo": "APP-PTRC-2026-0309",
+      "type": "PTRC",
+      "unitId": "UNIT-DHJ-309",
+      "unitName": "Gujarat Agro Process Works",
+      "applicantName": "Nitin Parmar",
+      "pan": "AABCG8821R",
+      "constitution": "PROPRIETORSHIP",
+      "estateId": "EST-DHJ",
+      "jurisdictionId": "JUR-BHR",
+      "address": "Plot D-309, GIDC Dahej, Bharuch - 392130",
+      "headcount": 9,
+      "bankAccount": "667281998821",
+      "ifsc": "ICIC0000309",
+      "signatoryName": "Nitin Parmar",
+      "documents": [
+        {
+          "docType": "PAN_CARD",
+          "fileName": "agro_pan.pdf",
+          "fileSizeKb": 180,
+          "mimeType": "application/pdf",
+          "uploadedAt": "2026-12-06T12:00:00.000Z"
+        }
+      ],
+      "status": "QUERY_RAISED",
+      "slaDeadline": "2026-12-15T18:00:00.000Z",
+      "assignedOfficerId": "usr-pto-2",
+      "preparedBy": "usr-assoc-1",
+      "timeline": [
+        {
+          "at": "2026-12-06T12:10:00.000Z",
+          "actorId": "usr-assoc-1",
+          "actorName": "CA Rajesh Mehta",
+          "action": "SUBMITTED",
+          "note": "Initial PTRC registration submitted for Gujarat Agro Process Works"
+        },
+        {
+          "at": "2026-12-07T14:00:00.000Z",
+          "actorId": "usr-pto-2",
+          "actorName": "S. M. Trivedi (PT Officer)",
+          "action": "QUERY_RAISED",
+          "note": "Please upload GIDC Dahej lease deed and cancelled cheque copy."
+        }
+      ],
+      "createdAt": "2026-12-06T12:10:00.000Z"
+    }
+  ],
+  "certificates": [
+    {
+      "id": "CERT-ACK-1796821106253",
+      "certificateNo": "ACK-202611-0103",
+      "type": "ACKNOWLEDGEMENT",
+      "unitId": "UNIT-SND-042",
+      "unitName": "Apex Precision Engineering Pvt. Ltd.",
+      "applicationOrRefNo": "RET-SND042-202611",
+      "issuedAt": "2026-12-09T12:58:26.253Z",
+      "status": "VALID",
+      "qrToken": "QR-ACK-202611-0103",
+      "payloadSummary": "MONTHLY Return 2026-11 | Payable ₹400 | e-Signed by Aarav Shah"
+    },
+    {
+      "id": "CERT-001",
+      "certificateNo": "PTRC-GJ-AHD-2024-0042",
+      "type": "PTRC",
+      "unitId": "UNIT-SND-042",
+      "unitName": "Apex Precision Engineering Pvt. Ltd.",
+      "applicationOrRefNo": "APP-PTRC-2026-0042",
+      "issuedAt": "2026-04-04T15:20:00.000Z",
+      "validUntil": "2031-03-31",
+      "status": "VALID",
+      "qrToken": "QR-PTRC-SND042",
+      "payloadSummary": "Employer PTRC Certificate | Sanand-II GIDC | PAN: AABCA4821K"
+    },
+    {
+      "id": "CERT-002",
+      "certificateNo": "ACK-202610-0042",
+      "type": "ACKNOWLEDGEMENT",
+      "unitId": "UNIT-SND-042",
+      "unitName": "Apex Precision Engineering Pvt. Ltd.",
+      "applicationOrRefNo": "RET-SND042-202610",
+      "issuedAt": "2026-11-15T16:45:00.000Z",
+      "status": "VALID",
+      "qrToken": "QR-ACK-202610-0042",
+      "payloadSummary": "Monthly Return 2026-10 | Tax Rs 600 | e-Signed by Aarav Shah"
+    },
+    {
+      "id": "CERT-003",
+      "certificateNo": "RCPT-202610-0042",
+      "type": "RECEIPT",
+      "unitId": "UNIT-SND-042",
+      "unitName": "Apex Precision Engineering Pvt. Ltd.",
+      "applicationOrRefNo": "CHL-202610-0042",
+      "issuedAt": "2026-11-15T17:02:00.000Z",
+      "status": "VALID",
+      "qrToken": "QR-RCPT-202610-0042",
+      "payloadSummary": "Treasury GRAS Receipt | Rs 600 Paid | Challan CHL-202610-0042"
+    }
+  ],
+  "employees": [
+    {
+      "id": "EMP-SND-01",
+      "unitId": "UNIT-SND-042",
+      "empCode": "EMP001",
+      "name": "Employee A (Ramesh Parmar)",
+      "gender": "MALE",
+      "pan": "ABCPP1001A",
+      "joiningDate": "2024-04-01",
+      "payHeads": {
+        "basic": 7000,
+        "da": 1500,
+        "hra": 1500,
+        "bonus": 0,
+        "otherAllowance": 0
+      },
+      "exemptionCategory": "NONE",
+      "status": "INACTIVE",
+      "history": [
+        {
+          "at": "2026-12-09T12:34:23.346Z",
+          "by": "Aarav Shah",
+          "summary": "Updated employee record (status: INACTIVE)"
+        },
+        {
+          "at": "2026-04-01T09:00:00.000Z",
+          "by": "usr-unit-1",
+          "summary": "Initial employee onboarding"
+        }
+      ]
+    },
+    {
+      "id": "EMP-SND-02",
+      "unitId": "UNIT-SND-042",
+      "empCode": "EMP002",
+      "name": "Employee B (Kavita Gohil)",
+      "gender": "FEMALE",
+      "pan": "ABCPG1002B",
+      "joiningDate": "2024-06-01",
+      "payHeads": {
+        "basic": 8000,
+        "da": 2000,
+        "hra": 2000,
+        "bonus": 0,
+        "otherAllowance": 0
+      },
+      "exemptionCategory": "NONE",
+      "status": "ACTIVE",
+      "history": [
+        {
+          "at": "2026-04-01T09:00:00.000Z",
+          "by": "usr-unit-1",
+          "summary": "Initial employee onboarding"
+        }
+      ]
+    },
+    {
+      "id": "EMP-SND-03",
+      "unitId": "UNIT-SND-042",
+      "empCode": "EMP003",
+      "name": "Employee C (Suresh Rathod)",
+      "gender": "MALE",
+      "pan": "ABCPR1003C",
+      "joiningDate": "2023-08-10",
+      "payHeads": {
+        "basic": 10000,
+        "da": 2500,
+        "hra": 2500,
+        "bonus": 0,
+        "otherAllowance": 0
+      },
+      "exemptionCategory": "NONE",
+      "status": "ACTIVE",
+      "history": [
+        {
+          "at": "2026-04-01T09:00:00.000Z",
+          "by": "usr-unit-1",
+          "summary": "Initial employee onboarding"
+        }
+      ]
+    },
+    {
+      "id": "EMP-SND-04",
+      "unitId": "UNIT-SND-042",
+      "empCode": "EMP004",
+      "name": "Employee D (Neha Trivedi)",
+      "gender": "FEMALE",
+      "pan": "ABCPT1004D",
+      "joiningDate": "2022-01-15",
+      "payHeads": {
+        "basic": 16000,
+        "da": 4000,
+        "hra": 5000,
+        "bonus": 0,
+        "otherAllowance": 0
+      },
+      "exemptionCategory": "NONE",
+      "status": "ACTIVE",
+      "history": [
+        {
+          "at": "2026-04-01T09:00:00.000Z",
+          "by": "usr-unit-1",
+          "summary": "Initial employee onboarding"
+        }
+      ]
+    },
+    {
+      "id": "EMP-SND-05",
+      "unitId": "UNIT-SND-042",
+      "empCode": "EMP005",
+      "name": "Employee E (Vikram Jadeja)",
+      "gender": "MALE",
+      "pan": "ABCPJ1005E",
+      "joiningDate": "2021-05-01",
+      "payHeads": {
+        "basic": 40000,
+        "da": 10000,
+        "hra": 10000,
+        "bonus": 0,
+        "otherAllowance": 0
+      },
+      "exemptionCategory": "NONE",
+      "status": "ACTIVE",
+      "duplicatePanFlag": {
+        "flagged": true,
+        "otherUnitIds": [
+          "UNIT-ANK-118"
+        ]
+      },
+      "history": [
+        {
+          "at": "2026-04-01T09:00:00.000Z",
+          "by": "usr-unit-1",
+          "summary": "Initial employee onboarding"
+        }
+      ]
+    },
+    {
+      "id": "EMP-ANK-01",
+      "unitId": "UNIT-ANK-118",
+      "empCode": "NK101",
+      "name": "Vikram Jadeja (Consultant)",
+      "gender": "MALE",
+      "pan": "ABCPJ1005E",
+      "joiningDate": "2025-02-01",
+      "payHeads": {
+        "basic": 22000,
+        "da": 3000,
+        "hra": 5000,
+        "bonus": 0,
+        "otherAllowance": 0
+      },
+      "exemptionCategory": "NONE",
+      "status": "ACTIVE",
+      "duplicatePanFlag": {
+        "flagged": true,
+        "otherUnitIds": [
+          "UNIT-SND-042"
+        ]
+      },
+      "history": [
+        {
+          "at": "2026-04-01T09:00:00.000Z",
+          "by": "usr-unit-2",
+          "summary": "Added technical advisor"
+        }
+      ]
+    },
+    {
+      "id": "EMP-ANK-02",
+      "unitId": "UNIT-ANK-118",
+      "empCode": "NK102",
+      "name": "Harshad Panchal",
+      "gender": "MALE",
+      "pan": "ABCPP8811M",
+      "joiningDate": "2023-03-01",
+      "payHeads": {
+        "basic": 14000,
+        "da": 2000,
+        "hra": 2000,
+        "bonus": 0,
+        "otherAllowance": 0
+      },
+      "exemptionCategory": "NONE",
+      "status": "ACTIVE",
+      "history": [
+        {
+          "at": "2026-04-01T09:00:00.000Z",
+          "by": "usr-unit-2",
+          "summary": "Regular payroll employee"
+        }
+      ]
+    },
+    {
+      "id": "EMP-ANK-03",
+      "unitId": "UNIT-ANK-118",
+      "empCode": "NK103",
+      "name": "Mohanbhai Chauhan",
+      "gender": "MALE",
+      "pan": "ABCPC4419K",
+      "joiningDate": "2020-01-10",
+      "payHeads": {
+        "basic": 20000,
+        "da": 4000,
+        "hra": 4000,
+        "bonus": 0,
+        "otherAllowance": 0
+      },
+      "exemptionCategory": "SENIOR_65",
+      "exemptionDocRef": "AADHAAR-1959-REF",
+      "status": "ACTIVE",
+      "history": [
+        {
+          "at": "2026-04-01T09:00:00.000Z",
+          "by": "usr-unit-2",
+          "summary": "Senior citizen exemption verified"
+        }
+      ]
+    }
+  ],
+  "monthlyPays": [],
+  "returns": [
+    {
+      "id": "RET-SND042-202610",
+      "acknowledgementNo": "ACK-202610-0042",
+      "unitId": "UNIT-SND-042",
+      "unitName": "Apex Precision Engineering Pvt. Ltd.",
+      "jurisdictionId": "JUR-AHD",
+      "period": "2026-10",
+      "returnType": "MONTHLY",
+      "employeeCount": 5,
+      "exemptCount": 0,
+      "employeeBreakdown": [
+        {
+          "employeeId": "EMP-SND-01",
+          "empCode": "EMP001",
+          "name": "Employee A (Ramesh Parmar)",
+          "pan": "ABCPP1001A",
+          "ptLiablePay": 10000,
+          "lopDays": 0,
+          "arrears": 0,
+          "exemptionCode": "NONE",
+          "computedPt": 0,
+          "trace": [
+            "Liable pay Rs 10,000 <= Rs 12,000 -> Slab PT Rs 0"
+          ]
+        },
+        {
+          "employeeId": "EMP-SND-02",
+          "empCode": "EMP002",
+          "name": "Employee B (Kavita Gohil)",
+          "pan": "ABCPG1002B",
+          "ptLiablePay": 12000,
+          "lopDays": 0,
+          "arrears": 0,
+          "exemptionCode": "NONE",
+          "computedPt": 0,
+          "trace": [
+            "Liable pay Rs 12,000 <= Rs 12,000 -> Slab PT Rs 0"
+          ]
+        },
+        {
+          "employeeId": "EMP-SND-03",
+          "empCode": "EMP003",
+          "name": "Employee C (Suresh Rathod)",
+          "pan": "ABCPR1003C",
+          "ptLiablePay": 15000,
+          "lopDays": 0,
+          "arrears": 0,
+          "exemptionCode": "NONE",
+          "computedPt": 200,
+          "trace": [
+            "Liable pay Rs 15,000 > Rs 12,000 -> Slab PT Rs 200"
+          ]
+        },
+        {
+          "employeeId": "EMP-SND-04",
+          "empCode": "EMP004",
+          "name": "Employee D (Neha Trivedi)",
+          "pan": "ABCPT1004D",
+          "ptLiablePay": 25000,
+          "lopDays": 0,
+          "arrears": 0,
+          "exemptionCode": "NONE",
+          "computedPt": 200,
+          "trace": [
+            "Liable pay Rs 25,000 > Rs 12,000 -> Slab PT Rs 200"
+          ]
+        },
+        {
+          "employeeId": "EMP-SND-05",
+          "empCode": "EMP005",
+          "name": "Employee E (Vikram Jadeja)",
+          "pan": "ABCPJ1005E",
+          "ptLiablePay": 60000,
+          "lopDays": 0,
+          "arrears": 0,
+          "exemptionCode": "NONE",
+          "computedPt": 200,
+          "trace": [
+            "Liable pay Rs 60,000 > Rs 12,000 -> Slab PT Rs 200"
+          ]
+        }
+      ],
+      "grossPtTax": 600,
+      "creditBroughtForward": 0,
+      "lateFee": 0,
+      "interest": 0,
+      "netPayable": 600,
+      "ruleVersionUsed": "RULE-2025-V1",
+      "validationIssues": [],
+      "riskFlags": [],
+      "status": "CLOSED",
+      "periodLocked": true,
+      "preparedBy": "usr-assoc-1",
+      "preparedAt": "2026-11-15T14:20:00.000Z",
+      "signedBy": "usr-unit-1",
+      "signedAt": "2026-11-15T16:45:00.000Z",
+      "eSignRef": "AADHAAR-ESIGN-77821",
+      "qrToken": "QR-ACK-202610-0042"
+    },
+    {
+      "id": "RET-SND042-202611",
+      "unitId": "UNIT-SND-042",
+      "unitName": "Apex Precision Engineering Pvt. Ltd.",
+      "jurisdictionId": "JUR-AHD",
+      "period": "2026-11",
+      "returnType": "MONTHLY",
+      "employeeCount": 5,
+      "exemptCount": 0,
+      "employeeBreakdown": [
+        {
+          "employeeId": "EMP-SND-01",
+          "empCode": "EMP001",
+          "name": "Employee A (Ramesh Parmar)",
+          "pan": "ABCPP1001A",
+          "ptLiablePay": 10000,
+          "lopDays": 0,
+          "arrears": 0,
+          "exemptionCode": "NONE",
+          "computedPt": 0,
+          "trace": [
+            "Liable pay ₹10,000 <= ₹12,000 -> Slab PT ₹0"
+          ]
+        },
+        {
+          "employeeId": "EMP-SND-02",
+          "empCode": "EMP002",
+          "name": "Employee B (Kavita Gohil)",
+          "pan": "ABCPG1002B",
+          "ptLiablePay": 12000,
+          "lopDays": 0,
+          "arrears": 0,
+          "exemptionCode": "NONE",
+          "computedPt": 0,
+          "trace": [
+            "Liable pay ₹12,000 <= ₹12,000 -> Slab PT ₹0"
+          ]
+        },
+        {
+          "employeeId": "EMP-SND-03",
+          "empCode": "EMP003",
+          "name": "Employee C (Suresh Rathod)",
+          "pan": "ABCPR1003C",
+          "ptLiablePay": 15000,
+          "lopDays": 0,
+          "arrears": 0,
+          "exemptionCode": "NONE",
+          "computedPt": 200,
+          "trace": [
+            "Liable pay ₹15,000 > ₹12,000 -> Slab PT ₹200"
+          ]
+        },
+        {
+          "employeeId": "EMP-SND-04",
+          "empCode": "EMP004",
+          "name": "Employee D (Neha Trivedi)",
+          "pan": "ABCPT1004D",
+          "ptLiablePay": 25000,
+          "lopDays": 0,
+          "arrears": 0,
+          "exemptionCode": "NONE",
+          "computedPt": 200,
+          "trace": [
+            "Liable pay ₹25,000 > ₹12,000 -> Slab PT ₹200"
+          ]
+        },
+        {
+          "employeeId": "EMP-SND-05",
+          "empCode": "EMP005",
+          "name": "Employee E (Vikram Jadeja)",
+          "pan": "ABCPJ1005E",
+          "ptLiablePay": 60000,
+          "lopDays": 0,
+          "arrears": 0,
+          "exemptionCode": "NONE",
+          "computedPt": 200,
+          "trace": [
+            "Liable pay ₹60,000 > ₹12,000 -> Slab PT ₹200"
+          ]
+        }
+      ],
+      "grossPtTax": 600,
+      "creditBroughtForward": 200,
+      "lateFee": 0,
+      "interest": 0,
+      "netPayable": 400,
+      "ruleVersionUsed": "RULE-2025-V1",
+      "validationIssues": [],
+      "riskFlags": [],
+      "status": "FILED_UNPAID",
+      "periodLocked": true,
+      "preparedBy": "usr-assoc-1",
+      "preparedAt": "2026-12-08T11:30:00.000Z",
+      "acknowledgementNo": "ACK-202611-0103",
+      "signedBy": "usr-unit-1",
+      "signedAt": "2026-12-09T12:58:26.253Z",
+      "eSignRef": "AADHAAR_ESIGN-1796821106253",
+      "qrToken": "QR-ACK-202611-0103"
+    },
+    {
+      "id": "RET-ANK118-202610",
+      "acknowledgementNo": "ACK-202610-0118",
+      "unitId": "UNIT-ANK-118",
+      "unitName": "Narmada Polymers & Chemicals LLP",
+      "jurisdictionId": "JUR-BHR",
+      "period": "2026-10",
+      "returnType": "MONTHLY",
+      "employeeCount": 3,
+      "exemptCount": 1,
+      "employeeBreakdown": [
+        {
+          "employeeId": "EMP-ANK-01",
+          "empCode": "NK101",
+          "name": "Vikram Jadeja (Consultant)",
+          "pan": "ABCPJ1005E",
+          "ptLiablePay": 30000,
+          "lopDays": 0,
+          "arrears": 0,
+          "exemptionCode": "NONE",
+          "computedPt": 200,
+          "trace": [
+            "Slab PT Rs 200"
+          ]
+        },
+        {
+          "employeeId": "EMP-ANK-02",
+          "empCode": "NK102",
+          "name": "Harshad Panchal",
+          "pan": "ABCPP8811M",
+          "ptLiablePay": 18000,
+          "lopDays": 0,
+          "arrears": 0,
+          "exemptionCode": "NONE",
+          "computedPt": 200,
+          "trace": [
+            "Slab PT Rs 200"
+          ]
+        },
+        {
+          "employeeId": "EMP-ANK-03",
+          "empCode": "NK103",
+          "name": "Mohanbhai Chauhan",
+          "pan": "ABCPC4419K",
+          "ptLiablePay": 28000,
+          "lopDays": 0,
+          "arrears": 0,
+          "exemptionCode": "SENIOR_65",
+          "computedPt": 0,
+          "trace": [
+            "Exempt: SENIOR_65"
+          ]
+        }
+      ],
+      "grossPtTax": 400,
+      "creditBroughtForward": 0,
+      "lateFee": 0,
+      "interest": 0,
+      "netPayable": 400,
+      "ruleVersionUsed": "RULE-2025-V1",
+      "validationIssues": [
+        {
+          "code": "HEADCOUNT_VARIANCE",
+          "severity": "WARNING",
+          "messageEn": "Filed employee count (3) is 78% lower than registered headcount (14).",
+          "messageGu": "ફાઇલ કરેલ કર્મચારીઓની સંખ્યા (૩) નોંધાયેલ સંખ્યા (૧૪) કરતાં ૭૮% ઓછી છે."
+        }
+      ],
+      "riskFlags": [
+        "HEADCOUNT_DROP"
+      ],
+      "status": "UNDER_SCRUTINY",
+      "periodLocked": true,
+      "preparedBy": "usr-assoc-1",
+      "preparedAt": "2026-11-14T11:00:00.000Z",
+      "signedBy": "usr-unit-2",
+      "signedAt": "2026-11-14T13:10:00.000Z",
+      "eSignRef": "AADHAAR-ESIGN-55190",
+      "qrToken": "QR-ACK-202610-0118"
+    }
+  ],
+  "challans": [
+    {
+      "id": "CHL-1796821106253",
+      "challanNo": "CHL-202611-0103",
+      "unitId": "UNIT-SND-042",
+      "unitName": "Apex Precision Engineering Pvt. Ltd.",
+      "returnId": "RET-SND042-202611",
+      "period": "2026-11",
+      "challanHeadCode": "0028-00-107-01",
+      "taxAmount": 400,
+      "lateFee": 0,
+      "interest": 0,
+      "penalty": 0,
+      "creditAdjusted": 200,
+      "totalAmount": 400,
+      "validUntil": "2026-12-24",
+      "status": "CREATED",
+      "reconciled": false,
+      "createdBy": "usr-unit-1",
+      "createdAt": "2026-12-09T12:58:26.253Z"
+    },
+    {
+      "id": "CHL-001",
+      "challanNo": "CHL-202610-0042",
+      "unitId": "UNIT-SND-042",
+      "unitName": "Apex Precision Engineering Pvt. Ltd.",
+      "returnId": "RET-SND042-202610",
+      "period": "2026-10",
+      "challanHeadCode": "0028-00-107-01",
+      "taxAmount": 600,
+      "lateFee": 0,
+      "interest": 0,
+      "penalty": 0,
+      "creditAdjusted": 0,
+      "totalAmount": 600,
+      "validUntil": "2026-11-30",
+      "status": "PAID",
+      "paymentMode": "GRAS_TREASURY",
+      "gatewayRef": "GRAS-GJ-99284710",
+      "receiptNo": "RCPT-202610-0042",
+      "qrToken": "QR-RCPT-202610-0042",
+      "reconciled": true,
+      "reconciledAt": "2026-11-16T06:00:00.000Z",
+      "reconciledBy": "SYSTEM_AUTO_RECON",
+      "createdBy": "usr-unit-1",
+      "createdAt": "2026-11-15T16:50:00.000Z",
+      "paidAt": "2026-11-15T17:02:00.000Z"
+    },
+    {
+      "id": "CHL-002",
+      "challanNo": "CHL-202610-0118",
+      "unitId": "UNIT-ANK-118",
+      "unitName": "Narmada Polymers & Chemicals LLP",
+      "returnId": "RET-ANK118-202610",
+      "period": "2026-10",
+      "challanHeadCode": "0028-00-107-01",
+      "taxAmount": 400,
+      "lateFee": 0,
+      "interest": 0,
+      "penalty": 0,
+      "creditAdjusted": 0,
+      "totalAmount": 400,
+      "validUntil": "2026-12-20",
+      "status": "PENDING_BANK",
+      "paymentMode": "BANK_CHALLAN",
+      "gatewayRef": "BOB-NEFT-881204",
+      "reconciled": false,
+      "createdBy": "usr-unit-2",
+      "createdAt": "2026-11-14T13:30:00.000Z"
+    }
+  ],
+  "paymentExceptions": [
+    {
+      "id": "EXC-001",
+      "challanNo": "CHL-202610-0118",
+      "unitId": "UNIT-ANK-118",
+      "unitName": "Narmada Polymers & Chemicals LLP",
+      "amount": 400,
+      "gatewayRef": "BOB-NEFT-881204",
+      "reason": "Bank MIS shows Rs 400 credit pending CIN confirmation from treasury scroll",
+      "source": "BANK_MIS",
+      "status": "OPEN",
+      "assignedToRole": "ACCOUNTS_OFFICER",
+      "createdAt": "2026-11-15T07:00:00.000Z"
+    }
+  ],
+  "demands": [
+    {
+      "id": "DEM-001",
+      "demandNo": "DEM-2026-0205",
+      "unitId": "UNIT-VAP-205",
+      "unitName": "Saurashtra Textiles & Dyeing Co.",
+      "jurisdictionId": "JUR-VAP",
+      "period": "2026-09",
+      "type": "PENALTY",
+      "principalAmount": 1000,
+      "waivedAmount": 0,
+      "paidAmount": 0,
+      "balanceAmount": 1000,
+      "reason": "Delayed remittance of September 2026 PT dues by 28 days",
+      "dueDate": "2026-12-25",
+      "status": "OPEN",
+      "preparedBy": "usr-pto-2",
+      "approvedBy": "usr-gidc-admin-1",
+      "createdAt": "2026-11-28T11:00:00.000Z"
+    }
+  ],
+  "scrutinyCases": [
+    {
+      "id": "SCR-2026-019",
+      "caseNo": "SCR-BHR-2026-019",
+      "unitId": "UNIT-ANK-118",
+      "unitName": "Narmada Polymers & Chemicals LLP",
+      "jurisdictionId": "JUR-BHR",
+      "returnId": "RET-ANK118-202610",
+      "period": "2026-10",
+      "riskReasons": [
+        "HEADCOUNT_DROP: Filed 3 vs Registered 14 (-78%)"
+      ],
+      "assignedOfficerId": "usr-pto-2",
+      "assignedOfficerName": "S. M. Trivedi",
+      "status": "NOTICE_ISSUED",
+      "notice": {
+        "noticeNo": "NTC-2026-019",
+        "templateCode": "TPL-SCR-HEADCOUNT",
+        "subject": "Show Cause Notice u/s 8: Headcount variance in 2026-10 Return",
+        "body": "Your October 2026 return declares 3 employees against 14 registered employees. Please furnish muster roll and contractor separation details.",
+        "issuedAt": "2026-11-18T10:15:00.000Z",
+        "replyDueDate": "2026-12-18",
+        "eSignRef": "ESIGN-PTO2-3109"
+      },
+      "replies": [],
+      "hearings": [],
+      "timeline": [
+        {
+          "at": "2026-11-14T13:12:00.000Z",
+          "actor": "SYSTEM_RISK_ENGINE",
+          "action": "Auto-flagged return RET-ANK118-202610 for headcount drop"
+        },
+        {
+          "at": "2026-11-18T10:15:00.000Z",
+          "actor": "S. M. Trivedi (PT Officer)",
+          "action": "Issued Show Cause Notice NTC-2026-019"
+        }
+      ],
+      "createdAt": "2026-11-14T13:12:00.000Z"
+    }
+  ],
+  "refundClaims": [
+    {
+      "id": "RFD-001",
+      "claimNo": "RF-2026-0042",
+      "unitId": "UNIT-SND-042",
+      "unitName": "Apex Precision Engineering Pvt. Ltd.",
+      "jurisdictionId": "JUR-AHD",
+      "period": "2026-08",
+      "excessAmount": 200,
+      "mode": "CARRY_FORWARD_CREDIT",
+      "reason": "Double deduction for employee leaving mid-month in August 2026",
+      "supportingDoc": "aug_2026_payroll_reconciliation.pdf",
+      "requiredApprovalLevel": "PT_OFFICER",
+      "status": "CREDITED_TO_LEDGER",
+      "preparedBy": "usr-assoc-1",
+      "verifiedBy": "usr-pto-1",
+      "approvedBy": "usr-pto-1",
+      "createdAt": "2026-09-20T10:00:00.000Z"
+    }
+  ],
+  "appeals": [
+    {
+      "id": "APL-001",
+      "appealNo": "APL-2026-007",
+      "unitId": "UNIT-VAP-205",
+      "unitName": "Saurashtra Textiles & Dyeing Co.",
+      "orderNo": "DEM-2026-0205",
+      "demandId": "DEM-001",
+      "disputedAmount": 1000,
+      "grounds": "Delay occurred due to bank portal maintenance window on 15th Oct; tax principal paid on 16th.",
+      "attachmentName": "bank_downtime_receipt.pdf",
+      "filedAt": "2026-12-02T14:00:00.000Z",
+      "assignedAuthorityId": "usr-appellate-1",
+      "hearingDate": "2026-12-22",
+      "status": "HEARING_SCHEDULED"
+    }
+  ],
+  "defaulters": [
+    {
+      "id": "DEF-001",
+      "unitId": "UNIT-VAP-205",
+      "unitName": "Saurashtra Textiles & Dyeing Co.",
+      "estateName": "Vapi Industrial Estate",
+      "jurisdictionId": "JUR-VAP",
+      "period": "2026-10",
+      "defaultType": "NON_FILER",
+      "estimatedDue": 3600,
+      "daysOverdue": 24,
+      "ageingBucket": "0-30",
+      "reminderStage": 2,
+      "cancellationRecommended": false,
+      "status": "REMINDER_SENT"
+    },
+    {
+      "id": "DEF-002",
+      "unitId": "UNIT-DHJ-309",
+      "unitName": "Gujarat Agro Process Works",
+      "estateName": "Dahej PCPIR Estate",
+      "jurisdictionId": "JUR-BHR",
+      "period": "2026-08",
+      "defaultType": "NON_PAYER",
+      "estimatedDue": 5400,
+      "daysOverdue": 85,
+      "ageingBucket": "61-90",
+      "reminderStage": 3,
+      "recoveryNoticeNo": "REC-2026-088",
+      "recoveryNoticeAt": "2026-11-25T10:00:00.000Z",
+      "cancellationRecommended": false,
+      "status": "RECOVERY_NOTICE"
+    }
+  ],
+  "vaultDocuments": [
+    {
+      "id": "DOC-001",
+      "unitId": "UNIT-SND-042",
+      "category": "REGISTRATION",
+      "title": "GIDC Plot Allotment & PTRC Certificate Pack",
+      "fileName": "ptrc_certificate_snd042_v1.pdf",
+      "mimeType": "application/pdf",
+      "sizeKb": 410,
+      "version": 1,
+      "uploadedBy": "usr-unit-1",
+      "uploadedAt": "2026-04-04T15:30:00.000Z"
+    },
+    {
+      "id": "DOC-002",
+      "unitId": "UNIT-SND-042",
+      "category": "RETURN",
+      "title": "Form 5 Monthly Return - October 2026 (Signed)",
+      "fileName": "form5_oct2026_ack0042.pdf",
+      "mimeType": "application/pdf",
+      "sizeKb": 285,
+      "version": 1,
+      "uploadedBy": "usr-unit-1",
+      "uploadedAt": "2026-11-15T16:46:00.000Z"
+    }
+  ],
+  "notifications": [
+    {
+      "id": "NOT-001",
+      "unitId": "UNIT-SND-042",
+      "targetRole": "UNIT",
+      "channel": "IN_APP",
+      "titleEn": "November 2026 Monthly PT Return Due on 15 Dec 2026",
+      "titleGu": "નવેમ્બર ૨૦૨૬ નું માસિક વ્યવસાય વેરા રિટર્ન ૧૫ ડિસેમ્બર ૨૦૨૬ સુધીમાં ભરવાનું છે",
+      "bodyEn": "Prepare employee pay data for 2026-11 and e-sign before due date to avoid late fee.",
+      "bodyGu": "વિલંબ ફી ટાળવા માટે ૨૦૨૬-૧૧ નો પગાર ડેટા તૈયાર કરી નિયત તારીખ પહેલાં ઈ-સાઇન કરો.",
+      "deliveryStatus": "DELIVERED",
+      "read": false,
+      "createdAt": "2026-12-08T08:00:00.000Z"
+    },
+    {
+      "id": "NOT-002",
+      "unitId": "UNIT-ANK-118",
+      "targetRole": "UNIT",
+      "channel": "SMS",
+      "titleEn": "Scrutiny Notice NTC-2026-019 Issued — Reply by 18 Dec 2026",
+      "titleGu": "ચકાસણી નોટિસ NTC-2026-019 જારી કરવામાં આવી છે — ૧૮ ડિસેમ્બર સુધીમાં જવાબ આપો",
+      "bodyEn": "Please upload employee muster roll & reply in Scrutiny Workbench.",
+      "bodyGu": "કૃપા કરીને કર્મચારી હાજરી પત્રક અપલોડ કરી જવાબ રજૂ કરો.",
+      "deliveryStatus": "DELIVERED",
+      "read": false,
+      "createdAt": "2026-11-18T10:16:00.000Z"
+    }
+  ],
+  "templates": [
+    {
+      "id": "TPL-1",
+      "code": "TPL-SCR-HEADCOUNT",
+      "category": "NOTICE",
+      "name": "Scrutiny Notice - Headcount Variance",
+      "subjectEn": "Show Cause Notice u/s 8: Headcount Variance",
+      "subjectGu": "કલમ ૮ હેઠળ કારણદર્શક નોટિસ: કર્મચારી સંખ્યામાં તફાવત",
+      "bodyEn": "Declared employee count differs from registered headcount/previous period. Submit supporting payroll records within 15 days.",
+      "bodyGu": "જાહેર કરેલ કર્મચારી સંખ્યા નોંધાયેલ સંખ્યા કરતાં અલગ છે. ૧૫ દિવસમાં પગાર રેકોર્ડ રજૂ કરો.",
+      "updatedBy": "usr-admin-1",
+      "updatedAt": "2026-04-01T10:00:00.000Z"
+    },
+    {
+      "id": "TPL-2",
+      "code": "TPL-DUE-REMINDER",
+      "category": "SMS",
+      "name": "Monthly Return Due Date Reminder",
+      "subjectEn": "PT Monthly Return Due Reminder",
+      "subjectGu": "માસિક વ્યવસાય વેરા રિટર્ન રિમાઇન્ડર",
+      "bodyEn": "Reminder: Your GIDC PT Return for period {{period}} is due on {{dueDate}}.",
+      "bodyGu": "યાદ અપાવવાનું કે {{period}} માટેનું વ્યવસાય વેરા રિટર્ન {{dueDate}} સુધીમાં ભરવાનું છે.",
+      "updatedBy": "usr-admin-1",
+      "updatedAt": "2026-04-01T10:00:00.000Z"
+    }
+  ],
+  "workflows": [
+    {
+      "id": "WF-REG",
+      "workflowName": "REGISTRATION",
+      "slaHours": 168,
+      "escalationRole": "GIDC_ADMIN_OFFICER",
+      "makerCheckerRequired": true,
+      "updatedBy": "usr-admin-1",
+      "updatedAt": "2026-04-01T10:00:00.000Z"
+    },
+    {
+      "id": "WF-SCR",
+      "workflowName": "SCRUTINY",
+      "slaHours": 360,
+      "escalationRole": "GIDC_ADMIN_OFFICER",
+      "makerCheckerRequired": true,
+      "updatedBy": "usr-admin-1",
+      "updatedAt": "2026-04-01T10:00:00.000Z"
+    },
+    {
+      "id": "WF-RFD",
+      "workflowName": "REFUND",
+      "slaHours": 240,
+      "escalationRole": "GIDC_ADMIN_OFFICER",
+      "makerCheckerRequired": true,
+      "autoApproveThresholdAmount": 5000,
+      "updatedBy": "usr-admin-1",
+      "updatedAt": "2026-04-01T10:00:00.000Z"
+    }
+  ],
+  "tickets": [
+    {
+      "id": "TKT-001",
+      "ticketNo": "HD-2026-0041",
+      "createdByUserId": "usr-unit-2",
+      "createdByName": "Bhavesh Desai",
+      "unitId": "UNIT-ANK-118",
+      "category": "PAYMENT_ISSUE",
+      "severity": "MEDIUM",
+      "subject": "NEFT Challan CHL-202610-0118 pending bank reconciliation",
+      "description": "We remitted Rs 400 via BOB NEFT ref BOB-NEFT-881204; portal still shows PENDING_BANK.",
+      "status": "IN_PROGRESS",
+      "assignedAgentId": "usr-helpdesk-1",
+      "resolutionNotes": "Routed to Accounts Officer exceptions queue EXC-001 for treasury scroll matching.",
+      "createdAt": "2026-11-16T11:20:00.000Z",
+      "updatedAt": "2026-11-16T12:00:00.000Z"
+    }
+  ],
+  "auditLogs": [
+    {
+      "id": "AUD-0001",
+      "timestamp": "2026-04-01T09:00:00.000Z",
+      "actorId": "usr-admin-1",
+      "actorName": "Kiran Patel (IT Admin)",
+      "actorRole": "SYSTEM_ADMIN",
+      "action": "RULE_VERSION_PROPOSED",
+      "entityType": "RuleVersion",
+      "entityId": "RULE-2025-V1",
+      "summary": "Proposed FY 2025-26 Gujarat PT rule tables (effective 2025-04-01)",
+      "source": "ADMIN_CONSOLE",
+      "seq": 1,
+      "prevHash": "GENESIS-GIDC-PT-2026",
+      "hash": "9effd732492fdaa25cd71a11c2ab4b0296db80b6e47f2ad4424f90beb4e2ebff"
+    },
+    {
+      "id": "AUD-0002",
+      "timestamp": "2026-04-01T11:30:00.000Z",
+      "actorId": "usr-admin-2",
+      "actorName": "Nodal Officer (Rule Checker)",
+      "actorRole": "SYSTEM_ADMIN",
+      "action": "RULE_VERSION_APPROVED",
+      "entityType": "RuleVersion",
+      "entityId": "RULE-2025-V1",
+      "summary": "Approved FY 2025-26 PT rule tables after verification test pack pass",
+      "source": "ADMIN_CONSOLE",
+      "seq": 2,
+      "prevHash": "9effd732492fdaa25cd71a11c2ab4b0296db80b6e47f2ad4424f90beb4e2ebff",
+      "hash": "10b75ce0d92db4c16b32d322dc1e24ed054a2f25b999bab11fa44ba69c6cd515"
+    },
+    {
+      "id": "AUD-0003",
+      "timestamp": "2026-11-15T14:20:00.000Z",
+      "actorId": "usr-assoc-1",
+      "actorName": "CA R. Mehta (Associate)",
+      "actorRole": "ASSOCIATE",
+      "action": "RETURN_PREPARED",
+      "entityType": "PtReturn",
+      "entityId": "RET-SND042-202610",
+      "summary": "Prepared October 2026 monthly PT return for GIDC-SND-042 (Rs 600)",
+      "source": "WEB_PORTAL",
+      "seq": 3,
+      "prevHash": "10b75ce0d92db4c16b32d322dc1e24ed054a2f25b999bab11fa44ba69c6cd515",
+      "hash": "d86185425261ef6de4077e4d9165bafdc51e55ff1e15614de1fbed4b36ffbdc9"
+    },
+    {
+      "id": "AUD-0004",
+      "timestamp": "2026-11-15T16:45:00.000Z",
+      "actorId": "usr-unit-1",
+      "actorName": "Aarav Shah (Authorised Signatory)",
+      "actorRole": "UNIT",
+      "action": "RETURN_SIGNED",
+      "entityType": "PtReturn",
+      "entityId": "RET-SND042-202610",
+      "summary": "E-signed & filed October 2026 return ACK-202610-0042",
+      "source": "AADHAAR_ESIGN",
+      "seq": 4,
+      "prevHash": "d86185425261ef6de4077e4d9165bafdc51e55ff1e15614de1fbed4b36ffbdc9",
+      "hash": "55c3e6775646147170de7e966c939ed4e3045c9ee7fa2c02fb7906186df29a3f"
+    },
+    {
+      "id": "AUD-0005",
+      "timestamp": "2026-11-18T10:15:00.000Z",
+      "actorId": "usr-pto-1",
+      "actorName": "J. K. Desai (PT Officer)",
+      "actorRole": "PT_OFFICER",
+      "action": "SCRUTINY_NOTICE_ISSUED",
+      "entityType": "ScrutinyCase",
+      "entityId": "SCR-2026-019",
+      "summary": "Issued scrutiny notice to Narmada Polymers LLP for 32% headcount variance",
+      "source": "OFFICER_WORKBENCH",
+      "seq": 5,
+      "prevHash": "55c3e6775646147170de7e966c939ed4e3045c9ee7fa2c02fb7906186df29a3f",
+      "hash": "2034a547819754570088d76f2950ab41c86a2b9d4b15adc0059b6bebd15d0cb5"
+    },
+    {
+      "seq": 6,
+      "id": "AUD-0006",
+      "timestamp": "2026-12-09T12:27:43.548Z",
+      "actorId": "usr-pto-1",
+      "actorName": "J. K. Desai",
+      "actorRole": "PT_OFFICER",
+      "action": "USER_LOGIN",
+      "entityType": "UserAccount",
+      "entityId": "usr-pto-1",
+      "summary": "J. K. Desai (PT_OFFICER) logged in",
+      "source": "AUTH_SERVICE",
+      "prevHash": "2034a547819754570088d76f2950ab41c86a2b9d4b15adc0059b6bebd15d0cb5",
+      "hash": "acf9914b2292489be77b544c2ec8134bcf98f0ca4197344c452dbc8a05468d0c"
+    },
+    {
+      "seq": 7,
+      "id": "AUD-0007",
+      "timestamp": "2026-12-09T12:34:03.286Z",
+      "actorId": "usr-unit-1",
+      "actorName": "Aarav Shah",
+      "actorRole": "UNIT",
+      "action": "USER_LOGIN",
+      "entityType": "UserAccount",
+      "entityId": "usr-unit-1",
+      "summary": "Aarav Shah (UNIT) logged in",
+      "source": "AUTH_SERVICE",
+      "prevHash": "acf9914b2292489be77b544c2ec8134bcf98f0ca4197344c452dbc8a05468d0c",
+      "hash": "4af39b24c21d4680aab33b0f7bbde3f3fdd3701a508db897f5df9f64bed699dd"
+    },
+    {
+      "seq": 8,
+      "id": "AUD-0008",
+      "timestamp": "2026-12-09T12:34:23.348Z",
+      "actorId": "usr-unit-1",
+      "actorName": "Aarav Shah",
+      "actorRole": "UNIT",
+      "action": "EMPLOYEE_UPDATED",
+      "entityType": "EmployeeRecord",
+      "entityId": "EMP-SND-01",
+      "summary": "Updated employee EMP001 (Employee A (Ramesh Parmar))",
+      "source": "WEB_PORTAL",
+      "prevHash": "4af39b24c21d4680aab33b0f7bbde3f3fdd3701a508db897f5df9f64bed699dd",
+      "hash": "96631972a89a505b54ea40c2736fbca2f8f3ab282372ffadf8a226694e761fa8"
+    },
+    {
+      "seq": 9,
+      "id": "AUD-0009",
+      "timestamp": "2026-12-09T12:58:26.254Z",
+      "actorId": "usr-unit-1",
+      "actorName": "Aarav Shah",
+      "actorRole": "UNIT",
+      "action": "RETURN_SIGNED_FILED",
+      "entityType": "PtReturn",
+      "entityId": "ACK-202611-0103",
+      "summary": "e-Signed & filed MONTHLY return ACK-202611-0103 for 2026-11 (Net ₹400)",
+      "source": "AADHAAR_ESIGN",
+      "prevHash": "96631972a89a505b54ea40c2736fbca2f8f3ab282372ffadf8a226694e761fa8",
+      "hash": "3bd465d77c893a61ff01fd3f7348277ce4b01394c08f248d2e17bd3416c7e001"
+    }
+  ]
+}

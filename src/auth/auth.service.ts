@@ -1,0 +1,504 @@
+import {
+  BadRequestException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+  UnauthorizedException,
+} from '@nestjs/common';
+import { AuditService } from '../common/audit.service.js';
+import type { AuthenticatedContext } from '../common/auth.guard.js';
+import { signSessionToken } from '../common/auth.guard.js';
+import { RBAC_MATRIX, sanitizeUser } from '../common/rbac.js';
+import { StorageService } from '../common/storage.service.js';
+import type {
+  AssociateAuthorisation,
+  OfficerDelegation,
+  StakeholderRole,
+  UnitSubRole,
+  UserAccount,
+} from '../common/types.js';
+
+@Injectable()
+export class AuthService {
+  private readonly pendingOtps = new Map<string, { otp: string; userId: string; expiresAt: number }>();
+
+  constructor(
+    private readonly storage: StorageService,
+    private readonly audit: AuditService,
+  ) {}
+
+  listDemoPersonas() {
+    return this.storage.db.users
+      .filter((u) => u.active)
+      .map((u) => ({
+        id: u.id,
+        username: u.username,
+        fullName: u.fullName,
+        role: u.role,
+        subRole: u.subRole,
+        unitId: u.unitId,
+        jurisdictionId: u.jurisdictionId,
+        designation: u.designation,
+      }));
+  }
+
+  initiateLogin(username: string, password: string) {
+    const user = this.storage.db.users.find((u) => u.username === username);
+    if (!user) {
+      throw new UnauthorizedException('Invalid user ID or password');
+    }
+    if (user.locked) {
+      throw new ForbiddenException('Account locked after repeated failed attempts. Contact Helpdesk.');
+    }
+    if (user.password !== password) {
+      user.failedAttempts += 1;
+      if (user.failedAttempts >= 5) {
+        user.locked = true;
+      }
+      this.storage.db.loginActivities.unshift({
+        id: `LOG-${Date.now()}`,
+        userId: user.id,
+        username: user.username,
+        role: user.role,
+        action: 'LOGIN_FAILED',
+        ipAddress: '127.0.0.1',
+        timestamp: new Date().toISOString(),
+        details: `Invalid password attempt (${user.failedAttempts}/5)`,
+      });
+      this.storage.save();
+      throw new UnauthorizedException('Invalid user ID or password');
+    }
+
+    user.failedAttempts = 0;
+    const otp = '482910';
+    const challengeId = `OTP-${Date.now()}`;
+    this.pendingOtps.set(challengeId, {
+      otp,
+      userId: user.id,
+      expiresAt: Date.now() + 5 * 60 * 1000,
+    });
+
+    this.storage.db.loginActivities.unshift({
+      id: `LOG-${Date.now()}`,
+      userId: user.id,
+      username: user.username,
+      role: user.role,
+      action: 'LOGIN_OTP_SENT',
+      ipAddress: '127.0.0.1',
+      timestamp: new Date().toISOString(),
+      details: `2FA OTP dispatched to ${user.mobile.slice(0, 2)}XXXXXX${user.mobile.slice(-2)}`,
+    });
+    this.storage.save();
+
+    return {
+      challengeId,
+      maskedMobile: `${user.mobile.slice(0, 2)}XXXXXX${user.mobile.slice(-2)}`,
+      demoOtpHint: otp,
+    };
+  }
+
+  verifyOtpAndCreateSession(challengeId: string, otp: string) {
+    const challenge = this.pendingOtps.get(challengeId);
+    if (!challenge || challenge.expiresAt < Date.now()) {
+      throw new UnauthorizedException('OTP challenge expired or invalid');
+    }
+    if (challenge.otp !== otp.trim()) {
+      throw new UnauthorizedException('Incorrect OTP');
+    }
+    this.pendingOtps.delete(challengeId);
+
+    const user = this.storage.db.users.find((u) => u.id === challenge.userId);
+    if (!user) {
+      throw new UnauthorizedException('User not found');
+    }
+
+    return this.buildSessionPayload(user, 'LOGIN_SUCCESS', 'Authenticated via Password + OTP 2FA');
+  }
+
+  demoSwitchSession(userId: string) {
+    const user = this.storage.db.users.find((u) => u.id === userId && u.active);
+    if (!user) {
+      throw new NotFoundException('Demo persona not found');
+    }
+    return this.buildSessionPayload(user, 'LOGIN_SUCCESS', 'Authenticated via Role Evaluation Switcher');
+  }
+
+  private buildSessionPayload(user: UserAccount, action: 'LOGIN_SUCCESS', details: string) {
+    user.lastLoginAt = new Date().toISOString();
+    const token = signSessionToken(user.id);
+
+    this.storage.db.loginActivities.unshift({
+      id: `LOG-${Date.now()}`,
+      userId: user.id,
+      username: user.username,
+      role: user.role,
+      action,
+      ipAddress: '127.0.0.1',
+      timestamp: user.lastLoginAt,
+      details,
+    });
+    this.storage.save();
+
+    this.audit.log({
+      actorId: user.id,
+      actorName: user.fullName,
+      actorRole: user.role,
+      action: 'USER_LOGIN',
+      entityType: 'UserAccount',
+      entityId: user.id,
+      summary: `${user.fullName} (${user.role}) logged in`,
+      source: 'AUTH_SERVICE',
+    });
+
+    const today = new Date().toISOString().slice(0, 10);
+    const authorisedUnitIds =
+      user.role === 'UNIT' && user.unitId
+        ? [user.unitId]
+        : user.role === 'ASSOCIATE'
+          ? this.storage.db.associateAuthorisations
+              .filter(
+                (a) =>
+                  a.associateUserId === user.id &&
+                  a.status === 'ACTIVE' &&
+                  a.validFrom <= today &&
+                  a.validTo >= today,
+              )
+              .map((a) => a.unitId)
+          : [];
+
+    const unit = user.unitId ? this.storage.db.units.find((u) => u.id === user.unitId) : undefined;
+
+    return {
+      token,
+      user: sanitizeUser(user),
+      permissions: RBAC_MATRIX[user.role],
+      authorisedUnitIds,
+      unit,
+    };
+  }
+
+  /**
+   * UA-01: Unit self-registration using GIDC Unit ID, PAN, mobile & email verified by OTP
+   */
+  registerUnitLogin(body: {
+    gidcUnitId: string;
+    pan: string;
+    fullName: string;
+    email: string;
+    mobile: string;
+    username: string;
+    password: string;
+  }) {
+    const unit = this.storage.db.units.find(
+      (u) => u.gidcUnitId.toUpperCase() === body.gidcUnitId.trim().toUpperCase(),
+    );
+    if (!unit) {
+      throw new NotFoundException(`GIDC Unit ID ${body.gidcUnitId} not found in GIDC Unit Master`);
+    }
+    if (unit.pan.toUpperCase() !== body.pan.trim().toUpperCase()) {
+      throw new BadRequestException('PAN does not match GIDC Unit Master records');
+    }
+    if (this.storage.db.users.some((u) => u.username === body.username.trim())) {
+      throw new BadRequestException('Username already taken');
+    }
+
+    unit.verifiedFirstLogin = true;
+    const newUser: UserAccount = {
+      id: `usr-${Date.now()}`,
+      username: body.username.trim(),
+      password: body.password,
+      fullName: body.fullName.trim(),
+      role: 'UNIT',
+      subRole: 'SIGNATORY',
+      unitId: unit.id,
+      email: body.email.trim(),
+      mobile: body.mobile.trim(),
+      designation: 'Unit Authorised Signatory',
+      active: true,
+      locked: false,
+      failedAttempts: 0,
+      createdAt: new Date().toISOString(),
+    };
+    this.storage.db.users.push(newUser);
+    this.storage.save();
+
+    this.audit.log({
+      actorId: newUser.id,
+      actorName: newUser.fullName,
+      actorRole: 'UNIT',
+      action: 'UNIT_LOGIN_REGISTERED',
+      entityType: 'UnitMaster',
+      entityId: unit.id,
+      summary: `Registered first-login account ${newUser.username} for ${unit.gidcUnitId} (unit master verified)`,
+      source: 'SELF_REGISTRATION',
+    });
+
+    return {
+      user: sanitizeUser(newUser),
+      unit,
+      message: 'Unit login created and verified against GIDC Unit Master',
+    };
+  }
+
+  /**
+   * UA-02: Unit sub-users (payroll, accounts, signatory)
+   */
+  listUsersForActor(auth: AuthenticatedContext) {
+    if (auth.user.role === 'UNIT') {
+      return this.storage.db.users
+        .filter((u) => u.unitId === auth.user.unitId)
+        .map(sanitizeUser);
+    }
+    if (['SYSTEM_ADMIN', 'LEADERSHIP_AUDITOR', 'HELPDESK', 'GIDC_ADMIN_OFFICER'].includes(auth.user.role)) {
+      return this.storage.db.users.map(sanitizeUser);
+    }
+    return [sanitizeUser(auth.user)];
+  }
+
+  createSubUser(
+    auth: AuthenticatedContext,
+    body: {
+      username: string;
+      fullName: string;
+      email: string;
+      mobile: string;
+      subRole: UnitSubRole;
+      designation: string;
+    },
+  ) {
+    if (auth.user.role !== 'UNIT' || !auth.user.unitId) {
+      throw new ForbiddenException('Only a Unit administrator/signatory can create unit sub-users');
+    }
+    if (this.storage.db.users.some((u) => u.username === body.username.trim())) {
+      throw new BadRequestException('Username already exists');
+    }
+
+    const subUser: UserAccount = {
+      id: `usr-sub-${Date.now()}`,
+      username: body.username.trim(),
+      password: 'Password@123',
+      fullName: body.fullName.trim(),
+      role: 'UNIT',
+      subRole: body.subRole,
+      unitId: auth.user.unitId,
+      email: body.email.trim(),
+      mobile: body.mobile.trim(),
+      designation: body.designation.trim(),
+      active: true,
+      locked: false,
+      failedAttempts: 0,
+      createdAt: new Date().toISOString(),
+    };
+    this.storage.db.users.push(subUser);
+    this.storage.save();
+
+    this.audit.log({
+      actorId: auth.user.id,
+      actorName: auth.user.fullName,
+      actorRole: auth.user.role,
+      action: 'SUB_USER_CREATED',
+      entityType: 'UserAccount',
+      entityId: subUser.id,
+      summary: `Created sub-user ${subUser.username} (${subUser.subRole}) for unit ${auth.user.unitId}`,
+    });
+
+    return sanitizeUser(subUser);
+  }
+
+  /**
+   * UA-03: Associate Authorisation lifecycle
+   */
+  listAssociateAuthorisations(auth: AuthenticatedContext) {
+    if (auth.user.role === 'UNIT') {
+      return this.storage.db.associateAuthorisations.filter((a) => a.unitId === auth.user.unitId);
+    }
+    if (auth.user.role === 'ASSOCIATE') {
+      return this.storage.db.associateAuthorisations.filter((a) => a.associateUserId === auth.user.id);
+    }
+    return this.storage.db.associateAuthorisations;
+  }
+
+  requestAssociateAuthorisation(
+    auth: AuthenticatedContext,
+    body: {
+      unitId: string;
+      services: AssociateAuthorisation['services'];
+      validFrom: string;
+      validTo: string;
+    },
+  ) {
+    if (auth.user.role !== 'ASSOCIATE') {
+      throw new ForbiddenException('Only an Associate can request authorisation from a unit');
+    }
+    const unit = this.storage.db.units.find((u) => u.id === body.unitId || u.gidcUnitId === body.unitId);
+    if (!unit) {
+      throw new NotFoundException('Target unit not found');
+    }
+    const record: AssociateAuthorisation = {
+      id: `AUTH-${Date.now()}`,
+      unitId: unit.id,
+      associateUserId: auth.user.id,
+      associateName: auth.user.fullName,
+      services: body.services,
+      validFrom: body.validFrom,
+      validTo: body.validTo,
+      status: 'PENDING',
+      createdAt: new Date().toISOString(),
+    };
+    this.storage.db.associateAuthorisations.unshift(record);
+    this.storage.save();
+
+    this.audit.log({
+      actorId: auth.user.id,
+      actorName: auth.user.fullName,
+      actorRole: auth.user.role,
+      action: 'ASSOCIATE_AUTH_REQUESTED',
+      entityType: 'AssociateAuthorisation',
+      entityId: record.id,
+      summary: `Requested authorisation for ${unit.gidcUnitId} (${body.services.join(', ')})`,
+    });
+    return record;
+  }
+
+  approveOrRevokeAuthorisation(
+    auth: AuthenticatedContext,
+    id: string,
+    decision: 'APPROVE' | 'REVOKE',
+    eSignRef?: string,
+  ) {
+    const record = this.storage.db.associateAuthorisations.find((a) => a.id === id);
+    if (!record) {
+      throw new NotFoundException('Authorisation record not found');
+    }
+    if (auth.user.role !== 'UNIT' || auth.user.unitId !== record.unitId) {
+      throw new ForbiddenException('Only the owning Unit may approve or revoke associate authorisation');
+    }
+
+    if (decision === 'APPROVE') {
+      record.status = 'ACTIVE';
+      record.approvedBy = auth.user.id;
+      record.approvedAt = new Date().toISOString();
+      record.eSignRef = eSignRef ?? `ESIGN-OTP-${Date.now()}`;
+    } else {
+      record.status = 'REVOKED';
+      record.revokedAt = new Date().toISOString();
+    }
+    this.storage.save();
+
+    this.audit.log({
+      actorId: auth.user.id,
+      actorName: auth.user.fullName,
+      actorRole: auth.user.role,
+      action: decision === 'APPROVE' ? 'ASSOCIATE_AUTH_APPROVED' : 'ASSOCIATE_AUTH_REVOKED',
+      entityType: 'AssociateAuthorisation',
+      entityId: record.id,
+      summary: `${decision} associate authorisation for ${record.associateName} (${record.unitId})`,
+      source: 'AADHAAR_ESIGN',
+    });
+
+    return record;
+  }
+
+  /**
+   * UA-06: Officer delegation to named substitute for date range
+   */
+  listDelegations() {
+    return this.storage.db.officerDelegations;
+  }
+
+  createDelegation(
+    auth: AuthenticatedContext,
+    body: { toUserId: string; validFrom: string; validTo: string; reason: string },
+  ) {
+    const allowedOfficerRoles: StakeholderRole[] = [
+      'PT_OFFICER',
+      'APPELLATE_AUTHORITY',
+      'GIDC_ADMIN_OFFICER',
+      'ACCOUNTS_OFFICER',
+      'SYSTEM_ADMIN',
+    ];
+    if (!allowedOfficerRoles.includes(auth.user.role)) {
+      throw new ForbiddenException('Only officers/admins can delegate authority');
+    }
+    const target = this.storage.db.users.find((u) => u.id === body.toUserId && u.active);
+    if (!target) {
+      throw new NotFoundException('Substitute officer not found');
+    }
+
+    const del: OfficerDelegation = {
+      id: `DEL-${Date.now()}`,
+      fromUserId: auth.user.id,
+      fromUserName: auth.user.fullName,
+      toUserId: target.id,
+      toUserName: target.fullName,
+      role: auth.user.role,
+      jurisdictionId: auth.user.jurisdictionId,
+      validFrom: body.validFrom,
+      validTo: body.validTo,
+      reason: body.reason,
+      status: 'ACTIVE',
+      createdAt: new Date().toISOString(),
+    };
+    this.storage.db.officerDelegations.unshift(del);
+    this.storage.save();
+
+    this.audit.log({
+      actorId: auth.user.id,
+      actorName: auth.user.fullName,
+      actorRole: auth.user.role,
+      action: 'OFFICER_DELEGATION_CREATED',
+      entityType: 'OfficerDelegation',
+      entityId: del.id,
+      summary: `Delegated ${auth.user.role} authority to ${target.fullName} (${body.validFrom} to ${body.validTo})`,
+    });
+
+    return del;
+  }
+
+  /**
+   * UA-07 & UA-08: Login history & controlled access recovery
+   */
+  listLoginHistory(auth: AuthenticatedContext) {
+    if (['SYSTEM_ADMIN', 'LEADERSHIP_AUDITOR', 'HELPDESK'].includes(auth.user.role)) {
+      return this.storage.db.loginActivities;
+    }
+    return this.storage.db.loginActivities.filter((l) => l.userId === auth.user.id);
+  }
+
+  unlockOrResetAccess(auth: AuthenticatedContext, userId: string, reason: string) {
+    if (!['SYSTEM_ADMIN', 'HELPDESK'].includes(auth.user.role)) {
+      throw new ForbiddenException('Only System Admin or Helpdesk can perform controlled access recovery');
+    }
+    const user = this.storage.db.users.find((u) => u.id === userId);
+    if (!user) {
+      throw new NotFoundException('User account not found');
+    }
+    user.locked = false;
+    user.failedAttempts = 0;
+    user.password = 'Password@123';
+
+    this.storage.db.loginActivities.unshift({
+      id: `LOG-${Date.now()}`,
+      userId: user.id,
+      username: user.username,
+      role: user.role,
+      action: 'ACCESS_RECOVERY',
+      ipAddress: '127.0.0.1',
+      timestamp: new Date().toISOString(),
+      details: `Unlocked & reset temporary credentials by ${auth.user.fullName}: ${reason}`,
+    });
+    this.storage.save();
+
+    this.audit.log({
+      actorId: auth.user.id,
+      actorName: auth.user.fullName,
+      actorRole: auth.user.role,
+      action: 'ACCESS_RECOVERY_EXECUTED',
+      entityType: 'UserAccount',
+      entityId: user.id,
+      summary: `Controlled access recovery for ${user.username}: ${reason}`,
+    });
+
+    return { unlocked: true, username: user.username };
+  }
+}
