@@ -1,13 +1,31 @@
-import { Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  Inject,
+  Injectable,
+  NotFoundException,
+  Optional,
+} from '@nestjs/common';
+import type { AuthenticatedContext } from '../common/auth.guard.js';
+import { canPerformAction } from '../common/rbac.js';
 import { StorageService } from '../common/storage.service.js';
-import type { RuleVersion } from '../common/types.js';
+import type {
+  EmployeeMonthlyPay,
+  EmployeeRecord,
+  RuleVersion,
+} from '../common/types.js';
+import { EmployeePersistenceService } from '../employees/employee-persistence.service.js';
+import { RulePersistenceService } from '../rules/rule-persistence.service.js';
+import { GidcMasterPersistenceService } from '../database/gidc-master-persistence.service.js';
+import { UnitLedgerPersistenceService } from '../database/unit-ledger-persistence.service.js';
 
 export interface EmployeeCalcInput {
   employeeId?: string;
   empCode?: string;
   name: string;
   gender: 'MALE' | 'FEMALE' | 'OTHER';
-  category?: 'PTRC_SALARIED' | 'PTEC_DIRECTOR' | 'PTEC_PARTNER' | 'PTEC_SELF_EMPLOYED';
+  category?:
+    'PTRC_SALARIED' | 'PTEC_DIRECTOR' | 'PTEC_PARTNER' | 'PTEC_SELF_EMPLOYED';
   payHeads: {
     basic: number;
     da: number;
@@ -31,6 +49,11 @@ export interface UnitCalcRequest {
   creditBroughtForward?: number;
   filingDate?: string; // YYYY-MM-DD
   employees: EmployeeCalcInput[];
+}
+
+export interface AuthorizedUnitCalcRequest {
+  unitId?: string;
+  period: string;
 }
 
 export interface EmployeeCalcResult {
@@ -73,28 +96,88 @@ export interface TestPackCaseResult {
 
 @Injectable()
 export class EngineService {
-  constructor(private readonly storage: StorageService) {}
+  constructor(
+    private readonly storage: StorageService,
+    @Optional()
+    @Inject(EmployeePersistenceService)
+    private readonly employeePersistence?: Pick<
+      EmployeePersistenceService,
+      'listEmployees' | 'getMonthlyPays'
+    >,
+    @Optional()
+    @Inject(RulePersistenceService)
+    private readonly rulePersistence?: Pick<
+      RulePersistenceService,
+      'select' | 'find'
+    >,
+    @Optional()
+    @Inject(GidcMasterPersistenceService)
+    private readonly masterPersistence?: Pick<
+      GidcMasterPersistenceService,
+      'findUnit'
+    >,
+    @Optional()
+    @Inject(UnitLedgerPersistenceService)
+    private readonly ledgerPersistence?: Pick<
+      UnitLedgerPersistenceService,
+      'getCreditBalance'
+    >,
+  ) {}
+
+  private parsePeriod(period: string): { year: number; month: number } {
+    const match = /^(\d{4})-(\d{2})$/.exec(period);
+    if (!match) {
+      throw new BadRequestException('period must be in YYYY-MM format');
+    }
+
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    if (year < 1000 || month < 1 || month > 12) {
+      throw new BadRequestException(
+        'period must contain a valid year and month',
+      );
+    }
+    return { year, month };
+  }
 
   getLastDayOfPeriod(period: string): string {
-    const [yStr, mStr] = period.split('-');
-    const year = Number(yStr) || 2026;
-    const month = Number(mStr) || 12;
+    const { year, month } = this.parsePeriod(period);
     const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
     return `${year}-${String(month).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
   }
 
   getDaysInMonth(period: string): number {
-    const [yStr, mStr] = period.split('-');
-    const year = Number(yStr) || 2026;
-    const month = Number(mStr) || 12;
+    const { year, month } = this.parsePeriod(period);
     return new Date(Date.UTC(year, month, 0)).getUTCDate();
   }
 
-  selectRuleVersion(period: string, explicitRuleId?: string): RuleVersion {
+  private async findUnit(unitId: string) {
+    if (this.masterPersistence) {
+      try {
+        return await this.masterPersistence.findUnit(unitId);
+      } catch (error) {
+        if (error instanceof NotFoundException) return undefined;
+        throw error;
+      }
+    }
+    return this.storage.db.units.find((candidate) => candidate.id === unitId);
+  }
+
+  async selectRuleVersion(
+    period: string,
+    explicitRuleId?: string,
+  ): Promise<RuleVersion> {
+    if (this.rulePersistence) {
+      return this.rulePersistence.select(
+        this.getLastDayOfPeriod(period),
+        explicitRuleId,
+      );
+    }
     const rules = this.storage.db.ruleVersions;
     if (explicitRuleId) {
       const found = rules.find((r) => r.id === explicitRuleId);
       if (found) return found;
+      throw new NotFoundException(`Rule version ${explicitRuleId} not found`);
     }
 
     const targetDate = this.getLastDayOfPeriod(period);
@@ -107,15 +190,200 @@ export class EngineService {
       )
       .sort((a, b) => b.effectiveFrom.localeCompare(a.effectiveFrom));
 
-    if (activeCandidates.length > 0) {
-      return activeCandidates[0];
+    if (activeCandidates.length === 0) {
+      throw new BadRequestException(
+        `No approved PT rule is effective for ${period}`,
+      );
+    }
+    return activeCandidates[0];
+  }
+
+  async calculateForAuthorizedUser(
+    auth: AuthenticatedContext,
+    request: AuthorizedUnitCalcRequest,
+  ): Promise<UnitCalcResult> {
+    if (!request || typeof request !== 'object') {
+      throw new BadRequestException('A calculation request is required');
+    }
+    this.parsePeriod(request.period);
+
+    const requestedUnitId =
+      typeof request.unitId === 'string' ? request.unitId.trim() : undefined;
+    if (
+      request.unitId !== undefined &&
+      (!requestedUnitId || requestedUnitId.length > 64)
+    ) {
+      throw new BadRequestException(
+        'unitId must be a non-empty identifier of at most 64 characters',
+      );
     }
 
-    const fallback = rules.find((r) => r.status === 'ACTIVE') ?? rules[0];
-    if (!fallback) {
-      throw new Error('No PT rule table configured in system');
+    let unitId: string;
+    if (auth.effectiveRole === 'UNIT') {
+      if (!['SIGNATORY', 'PAYROLL_HR'].includes(auth.user.subRole ?? '')) {
+        throw new ForbiddenException(
+          'Only unit signatory or payroll users may calculate PT',
+        );
+      }
+      if (!auth.user.unitId) {
+        throw new ForbiddenException(
+          'Unit account is not associated with a unit',
+        );
+      }
+      if (requestedUnitId && requestedUnitId !== auth.user.unitId) {
+        throw new ForbiddenException(
+          'Units may calculate PT only for their own unit',
+        );
+      }
+      unitId = auth.user.unitId;
+    } else if (auth.effectiveRole === 'ASSOCIATE') {
+      if (!requestedUnitId) {
+        throw new BadRequestException(
+          'unitId is required for Associate calculations',
+        );
+      }
+      const today = new Date().toISOString().slice(0, 10);
+      const canPrepareForUnit = this.storage.db.associateAuthorisations.some(
+        (authorisation) =>
+          authorisation.associateUserId === auth.user.id &&
+          authorisation.unitId === requestedUnitId &&
+          authorisation.status === 'ACTIVE' &&
+          authorisation.services.includes('RETURN_PREPARATION') &&
+          authorisation.validFrom <= today &&
+          authorisation.validTo >= today,
+      );
+      if (!canPrepareForUnit) {
+        throw new ForbiddenException(
+          'Associate is not authorised to prepare returns for this unit',
+        );
+      }
+      unitId = requestedUnitId;
+    } else if (auth.effectiveRole === 'PT_OFFICER') {
+      if (!requestedUnitId) {
+        throw new BadRequestException(
+          'unitId is required for PT Officer calculations',
+        );
+      }
+      const unit = await this.findUnit(requestedUnitId);
+      if (!unit) throw new NotFoundException('Unit not found');
+
+      const today = new Date().toISOString().slice(0, 10);
+      const delegatedJurisdictions = this.storage.db.officerDelegations
+        .filter(
+          (delegation) =>
+            delegation.toUserId === auth.user.id &&
+            delegation.role === 'PT_OFFICER' &&
+            delegation.status === 'ACTIVE' &&
+            delegation.validFrom <= today &&
+            delegation.validTo >= today,
+        )
+        .map((delegation) => delegation.jurisdictionId)
+        .filter((jurisdictionId): jurisdictionId is string =>
+          Boolean(jurisdictionId),
+        );
+
+      if (
+        !auth.user.jurisdictionId ||
+        (unit.jurisdictionId !== auth.user.jurisdictionId &&
+          !delegatedJurisdictions.includes(unit.jurisdictionId))
+      ) {
+        throw new ForbiddenException(
+          'PT Officer may calculate only for an assigned jurisdiction',
+        );
+      }
+      unitId = requestedUnitId;
+    } else {
+      throw new ForbiddenException(
+        'This role is not permitted to calculate PT',
+      );
     }
-    return fallback;
+
+    const unit = await this.findUnit(unitId);
+    if (!unit) throw new NotFoundException('Unit not found');
+    if (unit.status !== 'ACTIVE') {
+      throw new BadRequestException(
+        'PT calculation is available only for active units',
+      );
+    }
+
+    if (!this.employeePersistence) {
+      throw new Error(
+        'PostgreSQL employee payroll persistence is unavailable.',
+      );
+    }
+    const [unitEmployees, monthlyPays] = await Promise.all([
+      this.employeePersistence.listEmployees([unitId]),
+      this.employeePersistence.getMonthlyPays(unitId, request.period),
+    ]);
+    const employees = unitEmployees.filter(
+      (employee) => employee.status === 'ACTIVE',
+    );
+    const monthlyPayByEmployee = new Map(
+      monthlyPays.map((monthlyPay) => [monthlyPay.employeeId, monthlyPay]),
+    );
+    const creditBroughtForward = this.ledgerPersistence
+      ? await this.ledgerPersistence.getCreditBalance(unitId)
+      : this.storage.db.unitLedgers.find((ledger) => ledger.unitId === unitId)
+          ?.creditBalance ?? 0;
+
+    return this.calculateUnitReturn({
+      period: request.period,
+      creditBroughtForward,
+      filingDate: new Date().toISOString().slice(0, 10),
+      employees: employees.map((employee) =>
+        this.toCalculationInput(
+          employee,
+          monthlyPayByEmployee.get(employee.id),
+        ),
+      ),
+    });
+  }
+
+  private toCalculationInput(
+    employee: EmployeeRecord,
+    monthlyPay?: EmployeeMonthlyPay,
+  ): EmployeeCalcInput {
+    return {
+      employeeId: employee.id,
+      empCode: employee.empCode,
+      name: employee.name,
+      gender: employee.gender,
+      payHeads: employee.payHeads,
+      arrears: monthlyPay?.arrears ?? 0,
+      lopDays: monthlyPay?.lopDays ?? 0,
+      joiningDate: employee.joiningDate,
+      leavingDate: employee.leavingDate,
+      exemptionCode: monthlyPay?.exemptionCode ?? employee.exemptionCategory,
+      exemptionDocRef: monthlyPay?.exemptionDocRef ?? employee.exemptionDocRef,
+    };
+  }
+
+  async runAuthorizedVerificationTestPack(
+    auth: AuthenticatedContext,
+    ruleVersionId?: string,
+  ): ReturnType<EngineService['runVerificationTestPack']> {
+    if (
+      !canPerformAction(auth.effectiveRole, 'RULE_TABLES_MASTERS', ['V', 'M'])
+    ) {
+      throw new ForbiddenException(
+        'Role is not permitted to access rule verification tests',
+      );
+    }
+    if (ruleVersionId) {
+      const rule = this.rulePersistence
+        ? await this.rulePersistence.find(ruleVersionId)
+        : this.storage.db.ruleVersions.find(
+            (candidate) => candidate.id === ruleVersionId,
+          );
+      if (!rule)
+        throw new NotFoundException(`Rule version ${ruleVersionId} not found`);
+      if (!['ACTIVE', 'ARCHIVED'].includes(rule.status)) {
+        throw new BadRequestException(
+          'Verification tests may use only approved rule versions',
+        );
+      }
+    }
+    return this.runVerificationTestPack(ruleVersionId);
   }
 
   private roundAmount(val: number, mode: RuleVersion['roundingMode']): number {
@@ -130,11 +398,13 @@ export class EngineService {
     rule: RuleVersion,
   ): EmployeeCalcResult {
     const trace: string[] = [];
-    const monthNum = Number(period.split('-')[1]) || 1;
+    const { month: monthNum } = this.parsePeriod(period);
     const totalDays = emp.totalDaysInMonth ?? this.getDaysInMonth(period);
 
     // Step 1: Rule version selected
-    trace.push(`1. Rule selected: ${rule.version} (effective ${rule.effectiveFrom})`);
+    trace.push(
+      `1. Rule selected: ${rule.version} (effective ${rule.effectiveFrom})`,
+    );
 
     // Step 2: Total PT-liable pay heads
     const liableMap = new Map(rule.payHeads.map((h) => [h.code, h.ptLiable]));
@@ -157,8 +427,14 @@ export class EngineService {
 
     const lopDays = Math.max(0, Math.min(totalDays, emp.lopDays ?? 0));
     const arrears = emp.arrears ?? 0;
-    const lopAdjusted = lopDays > 0 ? (liableBasePay * (totalDays - lopDays)) / totalDays : liableBasePay;
-    const ptLiablePay = this.roundAmount(lopAdjusted + arrears, rule.roundingMode);
+    const lopAdjusted =
+      lopDays > 0
+        ? (liableBasePay * (totalDays - lopDays)) / totalDays
+        : liableBasePay;
+    const ptLiablePay = this.roundAmount(
+      lopAdjusted + arrears,
+      rule.roundingMode,
+    );
     trace.push(
       `2. PT-liable pay: base ₹${liableBasePay}, LOP ${lopDays}/${totalDays}d, arrears ₹${arrears} -> ₹${ptLiablePay}`,
     );
@@ -166,8 +442,15 @@ export class EngineService {
     // PTEC fixed annual check
     if (emp.category && emp.category.startsWith('PTEC_')) {
       const ptecSlab = rule.slabs.find((s) => s.category === emp.category);
-      const annualTax = ptecSlab?.annualFixedTax ?? rule.annualCap;
-      trace.push(`3-7. Enrolled person (${emp.category}): Fixed annual tax ₹${annualTax}`);
+      if (!ptecSlab?.annualFixedTax) {
+        throw new BadRequestException(
+          `No annual PTEC amount configured for ${emp.category}`,
+        );
+      }
+      const annualTax = ptecSlab.annualFixedTax;
+      trace.push(
+        `3-7. Enrolled person (${emp.category}): Fixed annual tax ₹${annualTax}`,
+      );
       return {
         employeeId: emp.employeeId,
         empCode: emp.empCode,
@@ -183,26 +466,35 @@ export class EngineService {
     // Step 3: Exemption check
     if (emp.exemptionCode && emp.exemptionCode !== 'NONE') {
       const exRule = rule.exemptions.find((e) => e.code === emp.exemptionCode);
-      if (exRule) {
-        trace.push(
-          `3. Exempt (${exRule.labelEn}; doc: ${emp.exemptionDocRef ?? 'Verified'}) -> PT = ₹0`,
+      if (!exRule) {
+        throw new BadRequestException(
+          `Unknown exemption code ${emp.exemptionCode}`,
         );
-        return {
-          employeeId: emp.employeeId,
-          empCode: emp.empCode,
-          name: emp.name,
-          grossMonthlyPay,
-          ptLiablePay,
-          computedPt: 0,
-          ruleVersionId: rule.id,
-          trace,
-        };
       }
+      trace.push(
+        `3. Exempt (${exRule.labelEn}; doc: ${emp.exemptionDocRef ?? 'Verified'}) -> PT = ₹0`,
+      );
+      return {
+        employeeId: emp.employeeId,
+        empCode: emp.empCode,
+        name: emp.name,
+        grossMonthlyPay,
+        ptLiablePay,
+        computedPt: 0,
+        ruleVersionId: rule.id,
+        trace,
+      };
     }
     trace.push('3. Exemption check: None applicable');
 
     // Step 6 (checked alongside eligibility): Part-month joiner/leaver days in period
-    const workedDays = this.computeWorkedDaysInPeriod(period, totalDays, lopDays, emp.joiningDate, emp.leavingDate);
+    const workedDays = this.computeWorkedDaysInPeriod(
+      period,
+      totalDays,
+      lopDays,
+      emp.joiningDate,
+      emp.leavingDate,
+    );
     if (workedDays < rule.partMonthMinDays) {
       trace.push(
         `6. Part-month rule: worked ${workedDays} days (< minimum ${rule.partMonthMinDays} days) -> PT = ₹0`,
@@ -237,15 +529,25 @@ export class EngineService {
           ptLiablePay <= s.upperLimit,
       );
 
-    let monthlyTax = matchingSlab ? matchingSlab.monthlyTax : 0;
+    if (!matchingSlab) {
+      throw new BadRequestException(
+        `No PT slab matches category ${category}, gender ${emp.gender}, and liable pay ₹${ptLiablePay}`,
+      );
+    }
+    let monthlyTax = matchingSlab.monthlyTax;
     trace.push(
       `4. Slab matched: ₹${matchingSlab?.lowerLimit ?? 0}-₹${matchingSlab?.upperLimit ?? 0} -> ₹${monthlyTax}`,
     );
 
     // Step 5: Special-month override & Annual cap enforcement
-    if (matchingSlab?.specialMonth === monthNum && matchingSlab.specialMonthTax !== undefined) {
+    if (
+      matchingSlab?.specialMonth === monthNum &&
+      matchingSlab.specialMonthTax !== undefined
+    ) {
       monthlyTax = matchingSlab.specialMonthTax;
-      trace.push(`5. Special-month (${monthNum}) override applied -> ₹${monthlyTax}`);
+      trace.push(
+        `5. Special-month (${monthNum}) override applied -> ₹${monthlyTax}`,
+      );
     }
     const ytdPaid = emp.ytdTaxPaid ?? 0;
     if (ytdPaid + monthlyTax > rule.annualCap) {
@@ -255,12 +557,16 @@ export class EngineService {
       );
       monthlyTax = capped;
     } else {
-      trace.push(`5. Annual cap check passed (YTD ₹${ytdPaid} + ₹${monthlyTax} <= ₹${rule.annualCap})`);
+      trace.push(
+        `5. Annual cap check passed (YTD ₹${ytdPaid} + ₹${monthlyTax} <= ₹${rule.annualCap})`,
+      );
     }
 
     // Step 6 & 7: Rounding
     const finalTax = this.roundAmount(monthlyTax, rule.roundingMode);
-    trace.push(`6-7. Worked ${workedDays}d (>=${rule.partMonthMinDays}d); rounded PT = ₹${finalTax}`);
+    trace.push(
+      `6-7. Worked ${workedDays}d (>=${rule.partMonthMinDays}d); rounded PT = ₹${finalTax}`,
+    );
 
     return {
       employeeId: emp.employeeId,
@@ -281,9 +587,7 @@ export class EngineService {
     joiningDate?: string,
     leavingDate?: string,
   ): number {
-    const [yStr, mStr] = period.split('-');
-    const year = Number(yStr) || 2026;
-    const month = Number(mStr) || 12;
+    const { year, month } = this.parsePeriod(period);
     const monthStart = new Date(Date.UTC(year, month - 1, 1));
     const monthEnd = new Date(Date.UTC(year, month - 1, totalDays));
 
@@ -310,11 +614,18 @@ export class EngineService {
     return Math.max(0, activeDays - lopDays);
   }
 
-  calculateUnitReturn(req: UnitCalcRequest): UnitCalcResult {
-    const rule = this.selectRuleVersion(req.period, req.ruleVersionId);
-    const employeeResults = req.employees.map((e) => this.calculateEmployee(e, req.period, rule));
-    const grossPtTax = employeeResults.reduce((acc, r) => acc + r.computedPt, 0);
-    const exemptCount = req.employees.filter((e) => e.exemptionCode && e.exemptionCode !== 'NONE').length;
+  async calculateUnitReturn(req: UnitCalcRequest): Promise<UnitCalcResult> {
+    const rule = await this.selectRuleVersion(req.period, req.ruleVersionId);
+    const employeeResults = req.employees.map((e) =>
+      this.calculateEmployee(e, req.period, rule),
+    );
+    const grossPtTax = employeeResults.reduce(
+      (acc, r) => acc + r.computedPt,
+      0,
+    );
+    const exemptCount = req.employees.filter(
+      (e) => e.exemptionCode && e.exemptionCode !== 'NONE',
+    ).length;
 
     const creditBf = Math.max(0, req.creditBroughtForward ?? 0);
     const creditUsed = Math.min(grossPtTax, creditBf);
@@ -325,18 +636,30 @@ export class EngineService {
     let lateFee = 0;
     let interest = 0;
     if (req.filingDate && taxAfterCredit >= 0) {
-      const { lateMonths, lateDays } = this.computeLateness(req.period, req.filingDate, rule);
+      const { lateMonths, lateDays } = this.computeLateness(
+        req.period,
+        req.filingDate,
+        rule,
+      );
       if (lateDays > 0) {
         const lf = rule.lateFeeInterest;
         if (lf.lateFeeBasis === 'PER_MONTH') {
-          lateFee = Math.min(lf.lateFeeMax, Math.max(lf.lateFeeMin, lateMonths * lf.lateFeeRate));
+          lateFee = Math.min(
+            lf.lateFeeMax,
+            Math.max(lf.lateFeeMin, lateMonths * lf.lateFeeRate),
+          );
         } else if (lf.lateFeeBasis === 'PER_DAY') {
-          lateFee = Math.min(lf.lateFeeMax, Math.max(lf.lateFeeMin, lateDays * lf.lateFeeRate));
+          lateFee = Math.min(
+            lf.lateFeeMax,
+            Math.max(lf.lateFeeMin, lateDays * lf.lateFeeRate),
+          );
         } else {
           lateFee = lf.lateFeeRate;
         }
         interest = this.roundAmount(
-          taxAfterCredit * (lf.interestRatePercentPerMonth / 100) * Math.max(1, lateMonths),
+          taxAfterCredit *
+            (lf.interestRatePercentPerMonth / 100) *
+            Math.max(1, lateMonths),
           rule.roundingMode,
         );
       }
@@ -368,16 +691,18 @@ export class EngineService {
     filingDate: string,
     rule: RuleVersion,
   ): { lateMonths: number; lateDays: number } {
-    const monthlyDue = rule.dueDates.find((d) => d.returnType === 'MONTHLY') ?? {
+    const monthlyDue = rule.dueDates.find(
+      (d) => d.returnType === 'MONTHLY',
+    ) ?? {
       returnType: 'MONTHLY',
       dueDayOfMonth: 15,
       graceDays: 0,
     };
-    const [yStr, mStr] = period.split('-');
-    const year = Number(yStr) || 2026;
-    const month = Number(mStr) || 12;
+    const { year, month } = this.parsePeriod(period);
     // Monthly return for month M is due on dueDayOfMonth of month M+1
-    const dueDate = new Date(Date.UTC(year, month, monthlyDue.dueDayOfMonth + monthlyDue.graceDays));
+    const dueDate = new Date(
+      Date.UTC(year, month, monthlyDue.dueDayOfMonth + monthlyDue.graceDays),
+    );
     const filed = new Date(`${filingDate}T00:00:00Z`);
     const diffMs = filed.getTime() - dueDate.getTime();
     if (diffMs <= 0) {
@@ -388,25 +713,75 @@ export class EngineService {
     return { lateMonths, lateDays };
   }
 
-  runVerificationTestPack(ruleVersionId?: string): {
+  async runVerificationTestPack(ruleVersionId?: string): Promise<{
     ruleVersionId: string;
     total: number;
     passedCount: number;
     allPassed: boolean;
     cases: TestPackCaseResult[];
-  } {
-    const rule = this.selectRuleVersion('2026-10', ruleVersionId);
+  }> {
+    const rule = await this.selectRuleVersion('2026-10', ruleVersionId);
 
     // TC-01: Exact SOW Worked Example (Page 7-8)
-    const tc1 = this.calculateUnitReturn({
+    const tc1 = await this.calculateUnitReturn({
       period: '2026-10',
       ruleVersionId: rule.id,
       employees: [
-        { name: 'Employee A', gender: 'MALE', payHeads: { basic: 10000, da: 0, hra: 0, bonus: 0, otherAllowance: 0 } },
-        { name: 'Employee B', gender: 'FEMALE', payHeads: { basic: 12000, da: 0, hra: 0, bonus: 0, otherAllowance: 0 } },
-        { name: 'Employee C', gender: 'MALE', payHeads: { basic: 15000, da: 0, hra: 0, bonus: 0, otherAllowance: 0 } },
-        { name: 'Employee D', gender: 'FEMALE', payHeads: { basic: 25000, da: 0, hra: 0, bonus: 0, otherAllowance: 0 } },
-        { name: 'Employee E', gender: 'MALE', payHeads: { basic: 60000, da: 0, hra: 0, bonus: 0, otherAllowance: 0 } },
+        {
+          name: 'Employee A',
+          gender: 'MALE',
+          payHeads: {
+            basic: 10000,
+            da: 0,
+            hra: 0,
+            bonus: 0,
+            otherAllowance: 0,
+          },
+        },
+        {
+          name: 'Employee B',
+          gender: 'FEMALE',
+          payHeads: {
+            basic: 12000,
+            da: 0,
+            hra: 0,
+            bonus: 0,
+            otherAllowance: 0,
+          },
+        },
+        {
+          name: 'Employee C',
+          gender: 'MALE',
+          payHeads: {
+            basic: 15000,
+            da: 0,
+            hra: 0,
+            bonus: 0,
+            otherAllowance: 0,
+          },
+        },
+        {
+          name: 'Employee D',
+          gender: 'FEMALE',
+          payHeads: {
+            basic: 25000,
+            da: 0,
+            hra: 0,
+            bonus: 0,
+            otherAllowance: 0,
+          },
+        },
+        {
+          name: 'Employee E',
+          gender: 'MALE',
+          payHeads: {
+            basic: 60000,
+            da: 0,
+            hra: 0,
+            bonus: 0,
+            otherAllowance: 0,
+          },
+        },
       ],
     });
 
@@ -473,15 +848,45 @@ export class EngineService {
     );
 
     // TC-07: Credit b/f + Late fee & Interest
-    const tc7 = this.calculateUnitReturn({
+    const tc7 = await this.calculateUnitReturn({
       period: '2026-10',
       ruleVersionId: rule.id,
       creditBroughtForward: 200,
       filingDate: '2026-11-25',
       employees: [
-        { name: 'C1', gender: 'MALE', payHeads: { basic: 20000, da: 0, hra: 0, bonus: 0, otherAllowance: 0 } },
-        { name: 'C2', gender: 'MALE', payHeads: { basic: 20000, da: 0, hra: 0, bonus: 0, otherAllowance: 0 } },
-        { name: 'C3', gender: 'MALE', payHeads: { basic: 20000, da: 0, hra: 0, bonus: 0, otherAllowance: 0 } },
+        {
+          name: 'C1',
+          gender: 'MALE',
+          payHeads: {
+            basic: 20000,
+            da: 0,
+            hra: 0,
+            bonus: 0,
+            otherAllowance: 0,
+          },
+        },
+        {
+          name: 'C2',
+          gender: 'MALE',
+          payHeads: {
+            basic: 20000,
+            da: 0,
+            hra: 0,
+            bonus: 0,
+            otherAllowance: 0,
+          },
+        },
+        {
+          name: 'C3',
+          gender: 'MALE',
+          payHeads: {
+            basic: 20000,
+            da: 0,
+            hra: 0,
+            bonus: 0,
+            otherAllowance: 0,
+          },
+        },
       ],
     });
 
@@ -503,7 +908,8 @@ export class EngineService {
       {
         id: 'TC-01',
         name: 'SOW Worked Example (Employees A-E)',
-        description: 'A(10k), B(12k), C(15k), D(25k), E(60k) summed at unit level',
+        description:
+          'A(10k), B(12k), C(15k), D(25k), E(60k) summed at unit level',
         expectedAmount: expectedTc1,
         actualAmount: tc1.netPayable,
         passed: tc1.netPayable === expectedTc1,
@@ -512,7 +918,8 @@ export class EngineService {
       {
         id: 'TC-02',
         name: 'Loss-of-Pay Days Crossing Slab',
-        description: '₹15,000 pay with 10 LOP days (30-day month) -> ₹10,000 liable pay',
+        description:
+          '₹15,000 pay with 10 LOP days (30-day month) -> ₹10,000 liable pay',
         expectedAmount: 0,
         actualAmount: tc2.computedPt,
         passed: tc2.computedPt === 0,
@@ -557,7 +964,8 @@ export class EngineService {
       {
         id: 'TC-07',
         name: 'Credit Brought Forward + Late Fee & Interest',
-        description: '₹600 tax - ₹200 credit = ₹400 + ₹200 late fee + ₹6 interest = ₹606',
+        description:
+          '₹600 tax - ₹200 credit = ₹400 + ₹200 late fee + ₹6 interest = ₹606',
         expectedAmount: rule.id === 'RULE-2025-V1' ? 606 : 656,
         actualAmount: tc7.netPayable,
         passed: tc7.netPayable === (rule.id === 'RULE-2025-V1' ? 606 : 656),

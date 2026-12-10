@@ -1,12 +1,24 @@
-import { Body, Controller, Get, Param, Post, Req, UseGuards } from '@nestjs/common';
-import { SessionAuthGuard } from '../common/auth.guard.js';
+import {
+  Body,
+  Controller,
+  Get,
+  Param,
+  Post,
+  Req,
+  UseGuards,
+} from '@nestjs/common';
+import { AllowRoles, SessionAuthGuard } from '../common/auth.guard.js';
 import type { RequestWithAuth } from '../common/auth.guard.js';
 import type { AssociateAuthorisation, UnitSubRole } from '../common/types.js';
+import { AuthPersistenceService } from './auth-persistence.service.js';
 import { AuthService } from './auth.service.js';
 
 @Controller('auth')
 export class AuthController {
-  constructor(private readonly authService: AuthService) {}
+  constructor(
+    private readonly authService: AuthService,
+    private readonly authPersistence: AuthPersistenceService,
+  ) {}
 
   @Get('demo-personas')
   getDemoPersonas() {
@@ -14,13 +26,32 @@ export class AuthController {
   }
 
   @Post('login')
-  login(@Body() body: { username: string; password: string }) {
-    return this.authService.initiateLogin(body.username, body.password);
+  login(
+    @Body() body: { username: string; password: string },
+    @Req() req: RequestWithAuth,
+  ) {
+    return this.authService.initiateLogin(body.username, body.password, req.ip);
   }
 
   @Post('verify-otp')
-  verifyOtp(@Body() body: { challengeId: string; otp: string }) {
-    return this.authService.verifyOtpAndCreateSession(body.challengeId, body.otp);
+  verifyOtp(
+    @Body() body: { challengeId: string; otp: string },
+    @Req() req: RequestWithAuth,
+  ) {
+    return this.authService.verifyOtpAndCreateSession(
+      body.challengeId,
+      body.otp,
+      req.ip,
+    );
+  }
+
+  @Post('activate-account')
+  async activateAccount(@Body() body: { token: string; newPassword: string }) {
+    await this.authPersistence.activateAccountWithSetupToken(
+      body.token,
+      body.newPassword,
+    );
+    return { activated: true };
   }
 
   @Post('demo-switch')
@@ -48,6 +79,19 @@ export class AuthController {
   @Get('users')
   listUsers(@Req() req: RequestWithAuth) {
     return this.authService.listUsersForActor(req.auth!);
+  }
+
+  @UseGuards(SessionAuthGuard)
+  @AllowRoles('SYSTEM_ADMIN')
+  @Post('users/:userId/credential-setup')
+  issueCredentialSetup(
+    @Req() req: RequestWithAuth,
+    @Param('userId') userId: string,
+  ) {
+    return this.authPersistence.issueCredentialSetupToken(
+      userId,
+      req.auth!.user.id,
+    );
   }
 
   @UseGuards(SessionAuthGuard)
@@ -113,7 +157,13 @@ export class AuthController {
   @Post('delegations')
   createDelegation(
     @Req() req: RequestWithAuth,
-    @Body() body: { toUserId: string; validFrom: string; validTo: string; reason: string },
+    @Body()
+    body: {
+      toUserId: string;
+      validFrom: string;
+      validTo: string;
+      reason: string;
+    },
   ) {
     return this.authService.createDelegation(req.auth!, body);
   }
@@ -122,6 +172,19 @@ export class AuthController {
   @Get('login-history')
   listLoginHistory(@Req() req: RequestWithAuth) {
     return this.authService.listLoginHistory(req.auth!);
+  }
+
+  @UseGuards(SessionAuthGuard)
+  @Post('logout')
+  async logout(@Req() req: RequestWithAuth) {
+    const token =
+      (req.headers['x-session-token'] as string | undefined) ??
+      req.headers.authorization?.replace(/^Bearer\s+/i, '');
+    const revoked = await this.authPersistence.revokeSession(
+      token ?? '',
+      req.auth!.user.id,
+    );
+    return { revoked };
   }
 
   @UseGuards(SessionAuthGuard)

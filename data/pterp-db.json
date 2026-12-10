@@ -14,7 +14,7 @@
       "active": true,
       "locked": false,
       "failedAttempts": 0,
-      "lastLoginAt": "2026-12-09T12:34:03.283Z",
+      "lastLoginAt": "2026-12-10T06:23:30.197Z",
       "createdAt": "2026-01-10T09:00:00.000Z"
     },
     {
@@ -257,6 +257,46 @@
     }
   ],
   "loginActivities": [
+    {
+      "id": "LOG-1796883810197",
+      "userId": "usr-unit-1",
+      "username": "unit.snd042",
+      "role": "UNIT",
+      "action": "LOGIN_SUCCESS",
+      "ipAddress": "127.0.0.1",
+      "timestamp": "2026-12-10T06:23:30.197Z",
+      "details": "Authenticated via Password + OTP 2FA"
+    },
+    {
+      "id": "LOG-1796883809157",
+      "userId": "usr-unit-1",
+      "username": "unit.snd042",
+      "role": "UNIT",
+      "action": "LOGIN_OTP_SENT",
+      "ipAddress": "127.0.0.1",
+      "timestamp": "2026-12-10T06:23:29.157Z",
+      "details": "2FA OTP dispatched to 98XXXXXX42"
+    },
+    {
+      "id": "LOG-1796883717606",
+      "userId": "usr-unit-1",
+      "username": "unit.snd042",
+      "role": "UNIT",
+      "action": "LOGIN_SUCCESS",
+      "ipAddress": "127.0.0.1",
+      "timestamp": "2026-12-10T06:21:57.605Z",
+      "details": "Authenticated via Role Evaluation Switcher"
+    },
+    {
+      "id": "LOG-1796878896786",
+      "userId": "usr-unit-1",
+      "username": "unit.snd042",
+      "role": "UNIT",
+      "action": "LOGIN_SUCCESS",
+      "ipAddress": "127.0.0.1",
+      "timestamp": "2026-12-10T05:01:36.786Z",
+      "details": "Authenticated via Role Evaluation Switcher"
+    },
     {
       "id": "LOG-1796819643283",
       "userId": "usr-unit-1",
@@ -1714,7 +1754,7 @@
       "bodyEn": "Prepare employee pay data for 2026-11 and e-sign before due date to avoid late fee.",
       "bodyGu": "વિલંબ ફી ટાળવા માટે ૨૦૨૬-૧૧ નો પગાર ડેટા તૈયાર કરી નિયત તારીખ પહેલાં ઈ-સાઇન કરો.",
       "deliveryStatus": "DELIVERED",
-      "read": false,
+      "read": true,
       "createdAt": "2026-12-08T08:00:00.000Z"
     },
     {
@@ -1940,6 +1980,51 @@
       "source": "AADHAAR_ESIGN",
       "prevHash": "96631972a89a505b54ea40c2736fbca2f8f3ab282372ffadf8a226694e761fa8",
       "hash": "3bd465d77c893a61ff01fd3f7348277ce4b01394c08f248d2e17bd3416c7e001"
+    },
+    {
+      "seq": 10,
+      "id": "AUD-0010",
+      "timestamp": "2026-12-10T05:01:36.787Z",
+      "actorId": "usr-unit-1",
+      "actorName": "Aarav Shah",
+      "actorRole": "UNIT",
+      "action": "USER_LOGIN",
+      "entityType": "UserAccount",
+      "entityId": "usr-unit-1",
+      "summary": "Aarav Shah (UNIT) logged in",
+      "source": "AUTH_SERVICE",
+      "prevHash": "3bd465d77c893a61ff01fd3f7348277ce4b01394c08f248d2e17bd3416c7e001",
+      "hash": "906f88e0a05b516de89d6d4f5f11293af332cdf0d340851ae02b853debe568b1"
+    },
+    {
+      "seq": 11,
+      "id": "AUD-0011",
+      "timestamp": "2026-12-10T06:21:57.607Z",
+      "actorId": "usr-unit-1",
+      "actorName": "Aarav Shah",
+      "actorRole": "UNIT",
+      "action": "USER_LOGIN",
+      "entityType": "UserAccount",
+      "entityId": "usr-unit-1",
+      "summary": "Aarav Shah (UNIT) logged in",
+      "source": "AUTH_SERVICE",
+      "prevHash": "906f88e0a05b516de89d6d4f5f11293af332cdf0d340851ae02b853debe568b1",
+      "hash": "3ca3a494174cb790824a909210a03ffbf1bf62d9354939e4c4f7776b1b260d37"
+    },
+    {
+      "seq": 12,
+      "id": "AUD-0012",
+      "timestamp": "2026-12-10T06:23:30.198Z",
+      "actorId": "usr-unit-1",
+      "actorName": "Aarav Shah",
+      "actorRole": "UNIT",
+      "action": "USER_LOGIN",
+      "entityType": "UserAccount",
+      "entityId": "usr-unit-1",
+      "summary": "Aarav Shah (UNIT) logged in",
+      "source": "AUTH_SERVICE",
+      "prevHash": "3ca3a494174cb790824a909210a03ffbf1bf62d9354939e4c4f7776b1b260d37",
+      "hash": "50554ccdbe7e4c559856bd1e64b2771e686f1afabc9aec109fa6181433565f27"
     }
   ]
 }

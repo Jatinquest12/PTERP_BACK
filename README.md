@@ -31,6 +31,253 @@
 $ npm install
 ```
 
+## PostgreSQL foundation
+
+The backend has a PostgreSQL/Drizzle schema and migration workflow. Configure
+`POSTGRES_PASSWORD` and the matching `DATABASE_URL` in `.env`, then start the local
+PostgreSQL container (container and database name: `PT`, app user: `pterp`):
+
+```bash
+docker compose up -d
+npm run db:migrate
+npm run db:check
+```
+
+The Compose setup binds PostgreSQL to localhost port `5433` (container port `5432`) to
+avoid conflicts with a host-installed PostgreSQL service, and stores its data in the
+persistent `pt-postgres-data` Docker volume. Use a unique local development password;
+`.env` is git-ignored. Generate a migration with `npm run db:generate` after changing
+the schema. Stop the container with `docker compose down`; the volume remains intact.
+
+`npm run db:studio` opens Drizzle Studio for local development. The schema currently
+establishes identity profiles, scoped role grants, unit memberships, associate
+authorisations, officer delegations, login activity, and revocable sessions. Migrate
+the current JSON authentication profiles after applying the schema migration:
+
+```bash
+npm run db:migrate
+npm run db:migrate:auth-profiles
+```
+
+Generate a key with `node -e "console.log(require('node:crypto').randomBytes(32).toString('base64'))"`
+and set it as `PTERP_PAN_ENCRYPTION_KEY` before importing.
+
+The importer requires `PTERP_PAN_ENCRYPTION_KEY`, a base64-encoded random 32-byte key,
+to encrypt the legacy unit PANs referenced by memberships and authorisations. It
+imports usernames/profile details and role/scope relationships, but **never imports
+legacy plaintext passwords**. Existing profiles are `INVITED` and require credential
+reset/provisioning before activation. Keep this key in a secret manager and back it
+up securely; losing it makes the imported PAN ciphertext unrecoverable. The importer
+is idempotent and reports counts only.
+
+Production session validation uses hashed bearer tokens in `auth_sessions` and checks
+the user's active role grant, unit membership, associate authorisations, and officer
+delegations in PostgreSQL on each request. Sessions expire after 12 hours and
+`POST /auth/logout` revokes the current persisted session. Production requires
+`DATABASE_URL`, `PTERP_SESSION_SECRET` (at least 32 bytes), and the PAN encryption
+key for profile import. Passwords are stored as Node `scrypt` hashes; invalid
+passwords are recorded in PostgreSQL and cause a 15-minute lockout after five
+failures. OTP challenges retain only the provider's opaque reference, expire within
+ten minutes, are single-use, and stop accepting guesses after five failed attempts.
+
+Production OTP delivery/verification is an injected `OtpProvider` boundary. The
+default `UnconfiguredOtpProvider` fails closed; deployment must supply a real provider
+adapter through the `AUTH_OTP_PROVIDER` Nest token before production logins can
+complete. There is intentionally no environment-stored provider credential and no
+local/fixed OTP fallback in production. The fixed `123456` OTP remains solely part of
+the existing non-production demo login path.
+
+Imported user accounts remain invited and passwordless until a trusted account
+provisioning/password-reset process writes an encoded scrypt hash and activates the
+account. The importer is not automatically run by the application or migration.
+
+Authentication, employee/payroll, registration/certificate, and PT rule-version
+persistence are PostgreSQL-backed slices. GIDC estate, jurisdiction, and unit master
+records, the audit hash chain, and unit credit-ledger entries are also persisted in
+PostgreSQL. Other business services still use the legacy JSON repository, so production
+application startup remains blocked rather than silently using JSON.
+
+### Account provisioning and activation
+
+After a trusted administrator has verified an account and its role/scope, a
+`SYSTEM_ADMIN` can request a one-time credential setup token with
+`POST /auth/users/:userId/credential-setup`. The raw token is returned once to the
+administrator for secure out-of-band delivery; it is never emailed by this service or
+stored in the database. The invited user submits it to `POST /auth/activate-account`
+with a new password. Tokens expire after one hour, are stored only as SHA-256 hashes,
+and issuing a replacement invalidates earlier unused tokens. Successful activation
+sets the account active, resets lockout state, and revokes existing sessions.
+
+Passwords must be 12-128 characters and contain lower-case, upper-case, numeric, and
+special characters. Do not send setup tokens in chat, logs, tickets, or URLs. A
+production account workflow still needs a secure verified delivery process and
+operator controls before use with real accounts.
+
+### Employee and payroll PostgreSQL slice
+
+Employee master and monthly payroll are stored in the relational `employee_records`,
+`employee_history`, and `monthly_pays` tables. PAN values are encrypted with
+AES-256-GCM; an HMAC fingerprint supports duplicate detection without storing plaintext
+PAN. Configure and securely back up `PTERP_PAN_ENCRYPTION_KEY` before starting these
+flows or importing legacy employee records.
+
+After applying migrations, the explicit/idempotent employee backfill can be run with
+`npm run db:migrate:employee-payroll`. It imports employee history and monthly payroll
+from `data/pterp-db.json` in one PostgreSQL transaction, reports counts only, and never
+imports user passwords. Do not delete the source JSON or change the encryption key
+until the migrated data has been verified and backed up.
+
+This is not a full runtime cutover: selected registration and employee workflows and
+other business records still depend on the legacy JSON repository. Production startup
+must remain blocked until every business service is migrated and database-backed
+workflow tests pass.
+
+### Registration and certificate PostgreSQL slice
+
+Registration applications and certificates are stored in `registration_applications`
+and `certificates`. PANs and bank-account values are encrypted with AES-256-GCM;
+PAN duplicate checks use a keyed HMAC fingerprint. Apply migrations first, then run
+`npm run db:migrate:registrations` to import the existing rows from
+`data/pterp-db.json`. The importer is transactional and idempotent, sanitizes certificate
+summaries, and never modifies or deletes the JSON source. Keep the existing encryption
+key available for reads and securely back it up.
+
+This slice does not complete the registration workflow cutover: some registration
+dependencies and unit mutations are still in progress. Keep the production startup
+guard in place until those dependencies are migrated and tested.
+
+### Versioned PT rule workflow
+
+Rule versions are stored in the `rule_versions` PostgreSQL table, including their
+effective dates, approval metadata, and complete calculation configuration. Runtime
+calculations and public active-rule lookup select approved versions from PostgreSQL
+when the repository is registered. Rule proposals validate their effective date,
+required change note, numeric ranges, and overlapping slabs. Approval uses a
+transaction and row locks, enforces maker-checker, and closes effective-date ranges
+without overlapping adjacent versions.
+
+After applying migrations, import the current rules with
+`npm run db:migrate:rules`. The importer is idempotent and preserves the JSON source.
+Verify the version list and calculation results in PostgreSQL before removing any
+legacy data.
+
+### GIDC masters, audit chain, and PT credit ledger
+
+The `gidc_estates`, `gidc_jurisdictions`, and `gidc_unit_masters` tables provide
+PostgreSQL-backed master reads/writes for the migrated runtime paths. Unit PANs are
+encrypted and duplicate detection uses a keyed fingerprint. The `audit_log_entries`
+table stores the hash-chained audit trail; PostgreSQL blocks update, delete, and truncate
+operations on these rows. The `unit_ledger_entries` table stores immutable credit,
+debit, opening-balance, and adjustment entries with per-unit serialized posting,
+idempotent references, and an overdraft check.
+
+After applying migrations, run `npm run db:migrate:gidc-masters-audit` to perform the
+idempotent legacy master, opening-balance, and audit-chain backfill. The importer
+validates the source audit chain before inserting, encrypts PAN values, and reports
+counts only. Verify the imported data and audit chain before retiring the legacy source.
+Database integration tests cover encrypted master reads, chain verification, ledger
+idempotency, and overdraft prevention when `TEST_DATABASE_URL` is configured.
+
+These are foundational slices, not a complete finance or audit control system. The
+ledger now supplies credit balances for return preparation, posts applied credit when a
+return is filed, and receives carry-forward refund credits using idempotent claim
+references. These domain workflow records and cross-domain transitions are not yet
+persisted atomically with the ledger. External payment and treasury reconciliation are
+not implemented.
+
+### Remaining workflow record persistence
+
+The `workflow_records` table now stores returns, challans, payment exceptions, demands,
+scrutiny cases, refund claims, appeals, defaulters, document-vault metadata,
+notifications, templates, workflow SLAs, and helpdesk tickets. Its entity, unit,
+jurisdiction, and status columns support scoped indexed access; the complete typed
+domain record is retained as JSONB. PAN fields nested in return employee breakdowns
+and other workflow payloads are encrypted with the same stable
+`PTERP_PAN_ENCRYPTION_KEY` before persistence and decrypted only by the repository.
+Return filing, payment/demand processing, compliance, operations, reports, and
+surrender preconditions use PostgreSQL when the repository is registered.
+
+Apply migrations, then run `npm run db:migrate:workflows` to perform the transactional,
+idempotent backfill from `data/pterp-db.json`. It preserves the JSON source and reports
+only inserted record counts. Backfill does not merge later edits from JSON into an
+already-imported record. Verify row counts and workflow behavior before archiving that
+source. Document records currently describe metadata only; binary file storage,
+malware scanning, and download authorization are separate deployment requirements.
+
+This still does not remove all `StorageService` dependencies or the production startup
+guard. The workflow envelope is intentionally transitional: its payloads are JSONB
+rather than fully normalized child tables, and multi-record business transitions are
+not yet uniformly atomic. Dedicated database integration tests require a separate
+`TEST_DATABASE_URL`; do not point them at a production database. OTP delivery,
+payments, e-sign, and treasury reconciliation remain unconfigured external integrations.
+
+### PostgreSQL operations baseline
+
+Use separate migration-owner and application roles; never run the production service as
+`postgres`. The migration role owns schema changes. The runtime role should have only
+`CONNECT`, schema/type `USAGE`, and required DML on approved tables/sequences—do not
+grant `SUPERUSER`, `CREATEDB`, `CREATEROLE`, or schema `CREATE` to the runtime role.
+Store each credential in the deployment secret manager and use TLS when connecting to a
+remote PostgreSQL server.
+
+Before any real-data deployment, establish encrypted off-host backups, retention,
+restore drills, connection/pool limits, migration approval/rollback procedures, health
+monitoring, and an incident runbook. A backup is not verified until a restore has been
+tested against a separate database. Example operator commands (run in the deployment
+environment with credentials supplied by its secret manager):
+
+```powershell
+pg_dump --format=custom --no-owner --file=pterp-backup.dump "$env:DATABASE_URL"
+pg_restore --list pterp-backup.dump
+```
+
+The current deployment is **not production-ready**: most business domains still use
+JSON, and OTP, payment, e-sign, and treasury integrations are intentionally outside
+this implementation scope.
+
+### Local demo logins
+
+Demo sign-in is disabled by default. To enable it locally, set
+`PTERP_DEMO_AUTH_ENABLED=true` in `.env`, restart the backend, and use password
+`admin1234` with OTP `123456`:
+
+| Role | Demo login |
+| --- | --- |
+| Unit | `unit@admin.com` |
+| Associate | `associate@admin.com` |
+| PT officer | `pto@admin.com` |
+| Appellate authority | `appeal@admin.com` |
+| GIDC admin officer | `gidc@admin.com` |
+| Accounts officer | `accounts@admin.com` |
+| Leadership auditor | `auditor@admin.com` |
+| System administrator | `sysadmin@admin.com` |
+| Helpdesk | `helpdesk@admin.com` |
+
+These are shared demo credentials, not real user accounts. Demo authentication,
+including the fixed OTP, is disabled when `NODE_ENV=production`; it must never be
+used for production authentication.
+
+For DB-backed integration tests, configure `TEST_DATABASE_URL` to a dedicated
+PostgreSQL test database, apply migrations to it with `DATABASE_URL` set to the same
+URL, and run:
+
+```bash
+npm test
+```
+
+Database integration tests skip only when `TEST_DATABASE_URL` is unset. If configured
+but unavailable or unmigrated, they fail; each test cleans up only rows it creates.
+
+### PT calculation access
+
+`POST /engine/calculate` requires an authenticated session and accepts a period plus
+an optional unit ID; payroll and employee inputs are loaded from the selected unit’s
+stored records rather than accepted from the caller. Unit signatory/payroll users
+are restricted to their own unit, Associates need an active `RETURN_PREPARATION`
+authorisation for the unit, and PT Officers need an assigned or delegated jurisdiction.
+Other roles cannot access employee-level calculations. The verification test pack is
+restricted to rule-table viewers/managers and accepts approved rule versions only.
+
 ## Compile and run the project
 
 ```bash

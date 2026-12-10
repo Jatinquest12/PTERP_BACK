@@ -1,46 +1,55 @@
+import { randomUUID } from 'node:crypto';
 import {
   BadRequestException,
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { AuditService } from '../common/audit.service.js';
 import type { AuthenticatedContext } from '../common/auth.guard.js';
 import { StorageService } from '../common/storage.service.js';
-import type { CertificateRecord, RegistrationApplication } from '../common/types.js';
+import type {
+  CertificateRecord,
+  DemandRecord,
+  PtReturnRecord,
+  RegistrationApplication,
+} from '../common/types.js';
+import { RegistrationPersistenceService } from './registration-persistence.service.js';
+import { GidcMasterPersistenceService } from '../database/gidc-master-persistence.service.js';
+import { WorkflowPersistenceService } from '../database/workflow-persistence.service.js';
 
 @Injectable()
 export class RegistrationsService {
   constructor(
     private readonly storage: StorageService,
     private readonly audit: AuditService,
+    private readonly persistence: RegistrationPersistenceService,
+    private readonly masterPersistence?: GidcMasterPersistenceService,
+    @Optional() private readonly workflowPersistence?: WorkflowPersistenceService,
   ) {}
 
-  listApplications(auth: AuthenticatedContext): RegistrationApplication[] {
-    const apps = this.storage.db.registrations;
+  async listApplications(auth: AuthenticatedContext): Promise<RegistrationApplication[]> {
+    let unitIds: string[] | undefined;
     if (auth.effectiveRole === 'UNIT') {
-      return apps.filter((a) => a.unitId === auth.user.unitId);
-    }
-    if (auth.effectiveRole === 'ASSOCIATE') {
-      return apps.filter((a) => auth.authorisedUnitIds.includes(a.unitId));
-    }
-    if (auth.effectiveRole === 'PT_OFFICER') {
+      unitIds = auth.user.unitId ? [auth.user.unitId] : [];
+    } else if (auth.effectiveRole === 'ASSOCIATE') {
+      unitIds = auth.authorisedUnitIds;
+    } else if (auth.effectiveRole === 'PT_OFFICER') {
       const delegatedJurisdictions = this.storage.db.officerDelegations
         .filter((d) => auth.delegatedFromUserIds.includes(d.fromUserId))
         .map((d) => d.jurisdictionId);
-      return apps.filter(
-        (a) =>
-          a.jurisdictionId === auth.user.jurisdictionId ||
-          delegatedJurisdictions.includes(a.jurisdictionId),
-      );
+      const jurisdictionIds = [
+        ...new Set([auth.user.jurisdictionId, ...delegatedJurisdictions].filter((id): id is string => Boolean(id))),
+      ];
+      const all = await this.persistence.listApplications();
+      return all.filter((application) => jurisdictionIds.includes(application.jurisdictionId));
     }
-    return apps;
+    return this.persistence.listApplications(unitIds);
   }
 
-  trackPublicByApplicationNo(applicationNo: string) {
-    const app = this.storage.db.registrations.find(
-      (a) => a.applicationNo.toUpperCase() === applicationNo.trim().toUpperCase(),
-    );
+  async trackPublicByApplicationNo(applicationNo: string) {
+    const app = await this.persistence.findApplicationByNo(applicationNo);
     if (!app) {
       throw new NotFoundException(`Application ${applicationNo} not found`);
     }
@@ -57,36 +66,32 @@ export class RegistrationsService {
     };
   }
 
-  verifyPublicCertificate(code: string) {
-    const norm = code.trim().toUpperCase();
-    const cert = this.storage.db.certificates.find(
-      (c) =>
-        c.qrToken.toUpperCase() === norm ||
-        c.certificateNo.toUpperCase() === norm ||
-        c.applicationOrRefNo.toUpperCase() === norm,
-    );
+  async verifyPublicCertificate(code: string) {
+    const cert = await this.persistence.findPublicCertificate(code);
     if (!cert) {
       throw new NotFoundException(`No valid certificate, acknowledgement, or receipt found for ${code}`);
     }
     return {
       verified: cert.status === 'VALID',
-      certificate: cert,
+      certificate: {
+        ...cert,
+        payloadSummary: `${cert.type} record for ${cert.unitName}`,
+      },
       verifiedAt: new Date().toISOString(),
     };
   }
 
-  listCertificates(auth: AuthenticatedContext): CertificateRecord[] {
-    const certs = this.storage.db.certificates;
+  async listCertificates(auth: AuthenticatedContext): Promise<CertificateRecord[]> {
+    let unitIds: string[] | undefined;
     if (auth.effectiveRole === 'UNIT') {
-      return certs.filter((c) => c.unitId === auth.user.unitId);
+      unitIds = auth.user.unitId ? [auth.user.unitId] : [];
+    } else if (auth.effectiveRole === 'ASSOCIATE') {
+      unitIds = auth.authorisedUnitIds;
     }
-    if (auth.effectiveRole === 'ASSOCIATE') {
-      return certs.filter((c) => auth.authorisedUnitIds.includes(c.unitId));
-    }
-    return certs;
+    return this.persistence.listCertificates(unitIds);
   }
 
-  submitApplication(
+  async submitApplication(
     auth: AuthenticatedContext,
     body: {
       type: RegistrationApplication['type'];
@@ -102,7 +107,7 @@ export class RegistrationsService {
       signatoryName: string;
       documents: Array<{ docType: string; fileName: string; fileSizeKb: number; mimeType: string }>;
     },
-  ): RegistrationApplication {
+  ): Promise<RegistrationApplication> {
     const targetUnitId = body.unitId ?? auth.user.unitId ?? `UNIT-NEW-${Date.now()}`;
     if (auth.effectiveRole === 'UNIT' && auth.user.unitId && targetUnitId !== auth.user.unitId) {
       throw new ForbiddenException('Units can only submit applications for their own unit');
@@ -122,31 +127,39 @@ export class RegistrationsService {
       }
     }
 
-    const estate = this.storage.db.estates.find((e) => e.id === body.estateId) ?? this.storage.db.estates[0];
+    const estate = this.masterPersistence
+      ? await this.masterPersistence.findEstate(body.estateId)
+      : this.storage.db.estates.find((e) => e.id === body.estateId) ??
+        this.storage.db.estates[0];
+    if (!estate) throw new NotFoundException('Estate master data is unavailable.');
     const normPan = body.pan.trim().toUpperCase();
 
     // RG-04: Block duplicate active PTRC/PTEC applications with same PAN
     if (body.type === 'PTRC' || body.type === 'PTEC') {
-      const existingActive = this.storage.db.registrations.find(
-        (r) =>
-          r.pan.toUpperCase() === normPan &&
-          r.type === body.type &&
-          r.status !== 'REJECTED' &&
-          r.unitId !== targetUnitId,
+      const existingActive = await this.persistence.findActiveDuplicatePan(
+        normPan,
+        body.type,
+        targetUnitId,
       );
       if (existingActive) {
         throw new BadRequestException(
-          `Duplicate ${body.type} registration blocked for PAN ${normPan} (existing application ${existingActive.applicationNo})`,
+          `Duplicate ${body.type} registration blocked for this PAN (existing application ${existingActive.applicationNo})`,
         );
       }
     }
 
     // RG-08: Surrender/cancellation checks pending returns and open dues
     if (body.type === 'SURRENDER') {
-      const pendingReturns = this.storage.db.returns.filter(
+      const returns = this.workflowPersistence
+        ? await this.workflowPersistence.list<PtReturnRecord>('PT_RETURN')
+        : this.storage.db.returns;
+      const demands = this.workflowPersistence
+        ? await this.workflowPersistence.list<DemandRecord>('DEMAND')
+        : this.storage.db.demands;
+      const pendingReturns = returns.filter(
         (r) => r.unitId === targetUnitId && !['CLOSED', 'FILED_PAID'].includes(r.status),
       );
-      const openDemands = this.storage.db.demands.filter(
+      const openDemands = demands.filter(
         (d) => d.unitId === targetUnitId && d.balanceAmount > 0 && d.status !== 'CANCELLED',
       );
       if (pendingReturns.length > 0 || openDemands.length > 0) {
@@ -156,15 +169,20 @@ export class RegistrationsService {
       }
     }
 
-    const jurisdiction =
-      this.storage.db.jurisdictions.find((j) => j.id === estate.jurisdictionId) ??
-      this.storage.db.jurisdictions[0];
+    const jurisdiction = this.masterPersistence
+      ? await this.masterPersistence.findJurisdiction(estate.jurisdictionId)
+      : this.storage.db.jurisdictions.find(
+          (j) => j.id === estate.jurisdictionId,
+        ) ?? this.storage.db.jurisdictions[0];
+    if (!jurisdiction) {
+      throw new NotFoundException('Jurisdiction master data is unavailable.');
+    }
 
-    const appNo = `APP-${body.type}-2026-${String(this.storage.db.registrations.length + 101).padStart(4, '0')}`;
+    const appNo = `APP-${body.type}-${new Date().getUTCFullYear()}-${randomUUID()}`;
     const slaDate = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
 
     const record: RegistrationApplication = {
-      id: `REG-${Date.now()}`,
+      id: `REG-${randomUUID()}`,
       applicationNo: appNo,
       type: body.type,
       unitId: targetUnitId,
@@ -196,10 +214,9 @@ export class RegistrationsService {
       createdAt: new Date().toISOString(),
     };
 
-    this.storage.db.registrations.unshift(record);
-    this.storage.save();
+    const persistedRecord = await this.persistence.saveApplication(record);
 
-    this.audit.log({
+    await this.audit.log({
       actorId: auth.user.id,
       actorName: auth.user.fullName,
       actorRole: auth.user.role,
@@ -209,15 +226,15 @@ export class RegistrationsService {
       summary: `Submitted ${record.type} application for ${record.unitName} (${record.applicationNo})`,
     });
 
-    return record;
+    return persistedRecord;
   }
 
-  replyToQuery(
+  async replyToQuery(
     auth: AuthenticatedContext,
     id: string,
     body: { replyNote: string; docFileName?: string },
   ) {
-    const app = this.storage.db.registrations.find((a) => a.id === id);
+    const app = await this.persistence.findApplication(id);
     if (!app) throw new NotFoundException('Application not found');
 
     if (auth.effectiveRole === 'UNIT' && app.unitId !== auth.user.unitId) {
@@ -244,9 +261,9 @@ export class RegistrationsService {
       action: 'REPLIED',
       note: body.replyNote,
     });
-    this.storage.save();
+    const persistedApp = await this.persistence.saveApplication(app);
 
-    this.audit.log({
+    await this.audit.log({
       actorId: auth.user.id,
       actorName: auth.user.fullName,
       actorRole: auth.user.role,
@@ -256,15 +273,15 @@ export class RegistrationsService {
       summary: `Applicant replied to officer query on ${app.applicationNo}`,
     });
 
-    return app;
+    return persistedApp;
   }
 
-  officerAction(
+  async officerAction(
     auth: AuthenticatedContext,
     id: string,
     body: { action: 'RAISE_QUERY' | 'APPROVE' | 'REJECT'; note: string },
   ) {
-    const app = this.storage.db.registrations.find((a) => a.id === id);
+    const app = await this.persistence.findApplication(id);
     if (!app) throw new NotFoundException('Application not found');
 
     if (body.action === 'RAISE_QUERY') {
@@ -277,7 +294,12 @@ export class RegistrationsService {
       app.status = 'APPROVED';
       app.approvedBy = auth.user.id;
 
-      const unit = this.storage.db.units.find((u) => u.id === app.unitId);
+      const unit = this.masterPersistence
+        ? await this.masterPersistence.findUnit(app.unitId).catch((error: unknown) => {
+            if (error instanceof NotFoundException) return undefined;
+            throw error;
+          })
+        : this.storage.db.units.find((u) => u.id === app.unitId);
       if (app.type === 'PTRC' || app.type === 'PTEC') {
         const certNo = `${app.type}-GJ-${app.jurisdictionId.replace('JUR-', '')}-2026-${String(
           this.storage.db.certificates.length + 400,
@@ -290,10 +312,11 @@ export class RegistrationsService {
           unit.status = 'ACTIVE';
           if (app.type === 'PTRC') unit.ptrcNumber = certNo;
           if (app.type === 'PTEC') unit.ptecNumber = certNo;
+          if (this.masterPersistence) await this.masterPersistence.saveUnit(unit);
         }
 
-        this.storage.db.certificates.unshift({
-          id: `CERT-${Date.now()}`,
+        await this.persistence.saveCertificate({
+          id: `CERT-${randomUUID()}`,
           certificateNo: certNo,
           type: app.type,
           unitId: app.unitId,
@@ -303,20 +326,24 @@ export class RegistrationsService {
           validUntil: '2031-03-31',
           status: 'VALID',
           qrToken,
-          payloadSummary: `${app.type} Certificate | ${app.unitName} | PAN: ${app.pan}`,
+          payloadSummary: `${app.type} Certificate | ${app.unitName}`,
         });
       } else if (app.type === 'AMENDMENT' && unit) {
         unit.address = app.address;
         unit.registeredHeadcount = app.headcount;
         unit.authorisedSignatoryName = app.signatoryName;
+        if (this.masterPersistence) await this.masterPersistence.saveUnit(unit);
       } else if (app.type === 'OWNERSHIP_CHANGE' && unit) {
         unit.constitution = app.constitution as typeof unit.constitution;
         unit.authorisedSignatoryName = app.signatoryName;
+        if (this.masterPersistence) await this.masterPersistence.saveUnit(unit);
       } else if (app.type === 'SURRENDER' && unit) {
         unit.status = 'SURRENDERED';
-        for (const c of this.storage.db.certificates) {
+        if (this.masterPersistence) await this.masterPersistence.saveUnit(unit);
+        for (const c of await this.persistence.listCertificates([unit.id])) {
           if (c.unitId === unit.id && (c.type === 'PTRC' || c.type === 'PTEC')) {
             c.status = 'SURRENDERED';
+            await this.persistence.saveCertificate(c);
           }
         }
       }
@@ -329,9 +356,9 @@ export class RegistrationsService {
       action: body.action,
       note: body.note,
     });
-    this.storage.save();
+    const persistedApp = await this.persistence.saveApplication(app);
 
-    this.audit.log({
+    await this.audit.log({
       actorId: auth.user.id,
       actorName: auth.user.fullName,
       actorRole: auth.user.role,
@@ -342,6 +369,6 @@ export class RegistrationsService {
       source: 'OFFICER_WORKBENCH',
     });
 
-    return app;
+    return persistedApp;
   }
 }

@@ -1,25 +1,83 @@
+import { randomUUID } from 'node:crypto';
 import {
   BadRequestException,
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { AuditService } from '../common/audit.service.js';
 import type { AuthenticatedContext } from '../common/auth.guard.js';
 import { assertMakerChecker } from '../common/rbac.js';
 import { StorageService } from '../common/storage.service.js';
-import type { AppealRecord, RefundClaim, ScrutinyCase } from '../common/types.js';
+import type {
+  AppealRecord,
+  DefaulterRecord,
+  DemandRecord,
+  NotificationItem,
+  RefundClaim,
+  ScrutinyCase,
+} from '../common/types.js';
+import { UnitLedgerPersistenceService } from '../database/unit-ledger-persistence.service.js';
+import { GidcMasterPersistenceService } from '../database/gidc-master-persistence.service.js';
+import {
+  WorkflowPersistenceService,
+  type WorkflowEntityType,
+  type WorkflowRecord,
+} from '../database/workflow-persistence.service.js';
 
 @Injectable()
 export class ComplianceService {
   constructor(
     private readonly storage: StorageService,
     private readonly audit: AuditService,
+    @Optional() private readonly ledgerPersistence?: UnitLedgerPersistenceService,
+    @Optional() private readonly workflowPersistence?: WorkflowPersistenceService,
+    @Optional() private readonly masterPersistence?: GidcMasterPersistenceService,
   ) {}
 
+  private listWorkflow<T extends WorkflowRecord>(
+    entityType: WorkflowEntityType,
+    fallback: T[],
+  ): Promise<T[]> {
+    return this.workflowPersistence
+      ? this.workflowPersistence.list<T>(entityType)
+      : Promise.resolve(fallback);
+  }
+
+  private async findWorkflow<T extends WorkflowRecord>(
+    entityType: WorkflowEntityType,
+    id: string,
+    fallback: T[],
+  ): Promise<T | undefined> {
+    if (this.workflowPersistence) {
+      try {
+        return await this.workflowPersistence.find<T>(entityType, id);
+      } catch (error) {
+        if (error instanceof NotFoundException) return undefined;
+        throw error;
+      }
+    }
+    return fallback.find((item) => item.id === id);
+  }
+
+  private async saveWorkflow<T extends WorkflowRecord>(
+    entityType: WorkflowEntityType,
+    record: T,
+  ): Promise<void> {
+    if (this.workflowPersistence) {
+      await this.workflowPersistence.save(entityType, record);
+    } else {
+      this.storage.save();
+    }
+  }
+
   // --- S8: Scrutiny & Assessment ---
-  listScrutinyCases(auth: AuthenticatedContext): ScrutinyCase[] {
-    const list = this.storage.db.scrutinyCases;
+  async listScrutinyCases(auth: AuthenticatedContext): Promise<ScrutinyCase[]> {
+    const list = await this.listWorkflow(
+      'SCRUTINY_CASE',
+      this.storage.db.scrutinyCases,
+    );
     if (auth.effectiveRole === 'UNIT') {
       return list.filter((c) => c.unitId === auth.user.unitId);
     }
@@ -32,17 +90,20 @@ export class ComplianceService {
     return list;
   }
 
-  issueNotice(
+  async issueNotice(
     auth: AuthenticatedContext,
     caseId: string,
     body: { templateCode: string; subject: string; bodyText: string; replyDueDate: string },
   ) {
-    const sc = this.storage.db.scrutinyCases.find((c) => c.id === caseId);
+    const [sc, cases] = await Promise.all([
+      this.findWorkflow('SCRUTINY_CASE', caseId, this.storage.db.scrutinyCases),
+      this.listWorkflow('SCRUTINY_CASE', this.storage.db.scrutinyCases),
+    ]);
     if (!sc) throw new NotFoundException('Scrutiny case not found');
 
     sc.status = 'NOTICE_ISSUED';
     sc.notice = {
-      noticeNo: `NTC-2026-${String(this.storage.db.scrutinyCases.length + 100)}`,
+      noticeNo: `NTC-2026-${String(cases.length + 100)}`,
       templateCode: body.templateCode,
       subject: body.subject,
       body: body.bodyText,
@@ -56,8 +117,8 @@ export class ComplianceService {
       action: `Issued notice ${sc.notice.noticeNo} (reply due ${body.replyDueDate})`,
     });
 
-    this.storage.db.notifications.unshift({
-      id: `NOT-${Date.now()}`,
+    const notification: NotificationItem = {
+      id: `NOT-${randomUUID()}`,
       unitId: sc.unitId,
       targetRole: 'UNIT',
       channel: 'SMS',
@@ -68,11 +129,18 @@ export class ComplianceService {
       deliveryStatus: 'DELIVERED',
       read: false,
       createdAt: new Date().toISOString(),
-    });
+    };
+    if (this.workflowPersistence) {
+      await Promise.all([
+        this.workflowPersistence.save('SCRUTINY_CASE', sc),
+        this.workflowPersistence.insert('NOTIFICATION', notification),
+      ]);
+    } else {
+      this.storage.db.notifications.unshift(notification);
+      this.storage.save();
+    }
 
-    this.storage.save();
-
-    this.audit.log({
+    await this.audit.log({
       actorId: auth.user.id,
       actorName: auth.user.fullName,
       actorRole: auth.user.role,
@@ -86,12 +154,16 @@ export class ComplianceService {
     return sc;
   }
 
-  submitReply(
+  async submitReply(
     auth: AuthenticatedContext,
     caseId: string,
     body: { explanation: string; attachmentName?: string },
   ) {
-    const sc = this.storage.db.scrutinyCases.find((c) => c.id === caseId);
+    const sc = await this.findWorkflow(
+      'SCRUTINY_CASE',
+      caseId,
+      this.storage.db.scrutinyCases,
+    );
     if (!sc) throw new NotFoundException('Scrutiny case not found');
 
     if (auth.effectiveRole === 'UNIT' && sc.unitId !== auth.user.unitId) {
@@ -102,7 +174,7 @@ export class ComplianceService {
     }
 
     sc.replies.push({
-      id: `RPL-${Date.now()}`,
+      id: `RPL-${randomUUID()}`,
       submittedBy: auth.user.fullName,
       submittedAt: new Date().toISOString(),
       explanation: body.explanation,
@@ -114,9 +186,9 @@ export class ComplianceService {
       actor: auth.user.fullName,
       action: 'Submitted unit reply with supporting documents',
     });
-    this.storage.save();
+    await this.saveWorkflow('SCRUTINY_CASE', sc);
 
-    this.audit.log({
+    await this.audit.log({
       actorId: auth.user.id,
       actorName: auth.user.fullName,
       actorRole: auth.user.role,
@@ -129,16 +201,20 @@ export class ComplianceService {
     return sc;
   }
 
-  scheduleHearing(
+  async scheduleHearing(
     auth: AuthenticatedContext,
     caseId: string,
     body: { scheduledAt: string; mode: 'ONLINE' | 'IN_PERSON'; proceedings?: string },
   ) {
-    const sc = this.storage.db.scrutinyCases.find((c) => c.id === caseId);
+    const sc = await this.findWorkflow(
+      'SCRUTINY_CASE',
+      caseId,
+      this.storage.db.scrutinyCases,
+    );
     if (!sc) throw new NotFoundException('Scrutiny case not found');
 
     sc.hearings.push({
-      id: `HRG-${Date.now()}`,
+      id: `HRG-${randomUUID()}`,
       scheduledAt: body.scheduledAt,
       mode: body.mode,
       proceedings: body.proceedings,
@@ -150,12 +226,12 @@ export class ComplianceService {
       actor: auth.user.fullName,
       action: `Scheduled ${body.mode} hearing for ${body.scheduledAt}`,
     });
-    this.storage.save();
+    await this.saveWorkflow('SCRUTINY_CASE', sc);
 
     return sc;
   }
 
-  prepareAssessmentOrder(
+  async prepareAssessmentOrder(
     auth: AuthenticatedContext,
     caseId: string,
     body: {
@@ -166,12 +242,15 @@ export class ComplianceService {
       summary: string;
     },
   ) {
-    const sc = this.storage.db.scrutinyCases.find((c) => c.id === caseId);
+    const [sc, cases] = await Promise.all([
+      this.findWorkflow('SCRUTINY_CASE', caseId, this.storage.db.scrutinyCases),
+      this.listWorkflow('SCRUTINY_CASE', this.storage.db.scrutinyCases),
+    ]);
     if (!sc) throw new NotFoundException('Scrutiny case not found');
 
     sc.assessmentOrder = {
       orderNo: `ORD-${body.isBestJudgment ? 'BJA' : 'ASM'}-2026-${String(
-        this.storage.db.scrutinyCases.length + 50,
+        cases.length + 50,
       )}`,
       isBestJudgment: body.isBestJudgment,
       computedLiability: body.computedLiability,
@@ -189,9 +268,9 @@ export class ComplianceService {
         sc.assessmentOrder.orderNo
       } (pending checker approval)`,
     });
-    this.storage.save();
+    await this.saveWorkflow('SCRUTINY_CASE', sc);
 
-    this.audit.log({
+    await this.audit.log({
       actorId: auth.user.id,
       actorName: auth.user.fullName,
       actorRole: auth.user.role,
@@ -204,8 +283,12 @@ export class ComplianceService {
     return sc;
   }
 
-  approveAssessmentOrder(auth: AuthenticatedContext, caseId: string) {
-    const sc = this.storage.db.scrutinyCases.find((c) => c.id === caseId);
+  async approveAssessmentOrder(auth: AuthenticatedContext, caseId: string) {
+    const sc = await this.findWorkflow(
+      'SCRUTINY_CASE',
+      caseId,
+      this.storage.db.scrutinyCases,
+    );
     if (!sc || !sc.assessmentOrder) {
       throw new NotFoundException('Prepared assessment order not found');
     }
@@ -230,8 +313,8 @@ export class ComplianceService {
       sc.assessmentOrder.interestAmount;
 
     if (totalDemand > 0) {
-      this.storage.db.demands.unshift({
-        id: `DEM-ORD-${Date.now()}`,
+      const demand: DemandRecord = {
+        id: `DEM-ORD-${randomUUID()}`,
         demandNo: sc.assessmentOrder.orderNo,
         unitId: sc.unitId,
         unitName: sc.unitName,
@@ -248,7 +331,12 @@ export class ComplianceService {
         preparedBy: sc.assessmentOrder.preparedBy,
         approvedBy: auth.user.id,
         createdAt: new Date().toISOString(),
-      });
+      };
+      if (this.workflowPersistence) {
+        await this.workflowPersistence.insert('DEMAND', demand);
+      } else {
+        this.storage.db.demands.unshift(demand);
+      }
     }
 
     sc.timeline.push({
@@ -256,9 +344,9 @@ export class ComplianceService {
       actor: auth.user.fullName,
       action: `Checker approved order ${sc.assessmentOrder.orderNo} (Demand ₹${totalDemand})`,
     });
-    this.storage.save();
+    await this.saveWorkflow('SCRUTINY_CASE', sc);
 
-    this.audit.log({
+    await this.audit.log({
       actorId: auth.user.id,
       actorName: auth.user.fullName,
       actorRole: auth.user.role,
@@ -271,12 +359,16 @@ export class ComplianceService {
     return sc;
   }
 
-  rectifyOrder(
+  async rectifyOrder(
     auth: AuthenticatedContext,
     caseId: string,
     body: { revisedLiability: number; rectificationNote: string },
   ) {
-    const sc = this.storage.db.scrutinyCases.find((c) => c.id === caseId);
+    const sc = await this.findWorkflow(
+      'SCRUTINY_CASE',
+      caseId,
+      this.storage.db.scrutinyCases,
+    );
     if (!sc || !sc.assessmentOrder) {
       throw new NotFoundException('Assessment order not found');
     }
@@ -285,7 +377,8 @@ export class ComplianceService {
     sc.assessmentOrder.rectificationNote = body.rectificationNote;
     sc.status = 'RECTIFIED';
 
-    const linkedDemand = this.storage.db.demands.find(
+    const demands = await this.listWorkflow('DEMAND', this.storage.db.demands);
+    const linkedDemand = demands.find(
       (d) => d.demandNo === sc.assessmentOrder!.orderNo,
     );
     if (linkedDemand) {
@@ -293,6 +386,7 @@ export class ComplianceService {
         body.revisedLiability + sc.assessmentOrder.penaltyAmount + sc.assessmentOrder.interestAmount;
       linkedDemand.principalAmount = updatedTotal;
       linkedDemand.balanceAmount = Math.max(0, updatedTotal - linkedDemand.paidAmount - linkedDemand.waivedAmount);
+      await this.saveWorkflow('DEMAND', linkedDemand);
     }
 
     sc.timeline.push({
@@ -300,14 +394,17 @@ export class ComplianceService {
       actor: auth.user.fullName,
       action: `Rectified order ${sc.assessmentOrder.orderNo} to ₹${body.revisedLiability}: ${body.rectificationNote}`,
     });
-    this.storage.save();
+    await this.saveWorkflow('SCRUTINY_CASE', sc);
 
     return sc;
   }
 
   // --- S9: Refund Claims & Appeals ---
-  listRefundClaims(auth: AuthenticatedContext): RefundClaim[] {
-    const list = this.storage.db.refundClaims;
+  async listRefundClaims(auth: AuthenticatedContext): Promise<RefundClaim[]> {
+    const list = await this.listWorkflow(
+      'REFUND_CLAIM',
+      this.storage.db.refundClaims,
+    );
     if (auth.effectiveRole === 'UNIT') return list.filter((r) => r.unitId === auth.user.unitId);
     if (auth.effectiveRole === 'ASSOCIATE') {
       return list.filter((r) => auth.authorisedUnitIds.includes(r.unitId));
@@ -318,7 +415,7 @@ export class ComplianceService {
     return list;
   }
 
-  submitRefundClaim(
+  async submitRefundClaim(
     auth: AuthenticatedContext,
     body: {
       unitId?: string;
@@ -328,16 +425,21 @@ export class ComplianceService {
       reason: string;
       supportingDoc: string;
     },
-  ): RefundClaim {
+  ): Promise<RefundClaim> {
     const unitId = body.unitId ?? auth.user.unitId;
     if (!unitId) throw new BadRequestException('unitId is required');
-    const unit = this.storage.db.units.find((u) => u.id === unitId);
+    const unit = this.masterPersistence
+      ? await this.masterPersistence.findUnit(unitId).catch((error: unknown) => {
+          if (error instanceof NotFoundException) return undefined;
+          throw error;
+        })
+      : this.storage.db.units.find((u) => u.id === unitId);
     if (!unit) throw new NotFoundException('Unit not found');
     if (body.excessAmount <= 0) throw new BadRequestException('Excess amount must be positive');
 
     const claim: RefundClaim = {
-      id: `RFD-${Date.now()}`,
-      claimNo: `RF-2026-${String(this.storage.db.refundClaims.length + 101).padStart(4, '0')}`,
+      id: `RFD-${randomUUID()}`,
+      claimNo: `RF-2026-${String((await this.listWorkflow('REFUND_CLAIM', this.storage.db.refundClaims)).length + 101).padStart(4, '0')}`,
       unitId: unit.id,
       unitName: unit.name,
       jurisdictionId: unit.jurisdictionId,
@@ -351,10 +453,14 @@ export class ComplianceService {
       preparedBy: auth.user.id,
       createdAt: new Date().toISOString(),
     };
-    this.storage.db.refundClaims.unshift(claim);
-    this.storage.save();
+    if (this.workflowPersistence) {
+      await this.workflowPersistence.insert('REFUND_CLAIM', claim);
+    } else {
+      this.storage.db.refundClaims.unshift(claim);
+      this.storage.save();
+    }
 
-    this.audit.log({
+    await this.audit.log({
       actorId: auth.user.id,
       actorName: auth.user.fullName,
       actorRole: auth.user.role,
@@ -367,13 +473,25 @@ export class ComplianceService {
     return claim;
   }
 
-  processRefundClaim(
+  async processRefundClaim(
     auth: AuthenticatedContext,
     id: string,
     body: { action: 'VERIFY' | 'APPROVE' | 'ISSUE_PAYMENT_ADVICE' | 'REJECT' },
   ) {
-    const claim = this.storage.db.refundClaims.find((r) => r.id === id);
+    const claim = await this.findWorkflow(
+      'REFUND_CLAIM',
+      id,
+      this.storage.db.refundClaims,
+    );
     if (!claim) throw new NotFoundException('Refund claim not found');
+    if (
+      body.action === 'APPROVE' &&
+      claim.status === 'CREDITED_TO_LEDGER'
+    ) {
+      throw new BadRequestException(
+        'Refund claim credit has already been posted to the unit ledger.',
+      );
+    }
 
     if (body.action === 'VERIFY') {
       claim.verifiedBy = auth.user.id;
@@ -394,13 +512,30 @@ export class ComplianceService {
       }
       claim.approvedBy = auth.user.id;
       if (claim.mode === 'CARRY_FORWARD_CREDIT') {
-        claim.status = 'CREDITED_TO_LEDGER';
-        const ledger = this.storage.db.unitLedgers.find((l) => l.unitId === claim.unitId);
-        if (ledger) {
-          ledger.creditBalance += claim.excessAmount;
+        if (this.ledgerPersistence) {
+          await this.ledgerPersistence.postEntry({
+            unitId: claim.unitId,
+            amount: claim.excessAmount,
+            entryType: 'CREDIT',
+            referenceType: 'REFUND_CLAIM',
+            referenceId: claim.id,
+            description: `Carry-forward credit for refund claim ${claim.claimNo}`,
+            createdBy: auth.user.id,
+          });
         } else {
-          this.storage.db.unitLedgers.push({ unitId: claim.unitId, creditBalance: claim.excessAmount });
+          const ledger = this.storage.db.unitLedgers.find(
+            (item) => item.unitId === claim.unitId,
+          );
+          if (ledger) {
+            ledger.creditBalance += claim.excessAmount;
+          } else {
+            this.storage.db.unitLedgers.push({
+              unitId: claim.unitId,
+              creditBalance: claim.excessAmount,
+            });
+          }
         }
+        claim.status = 'CREDITED_TO_LEDGER';
       } else {
         claim.status = 'APPROVED';
       }
@@ -416,9 +551,9 @@ export class ComplianceService {
       claim.paymentAdviceAt = new Date().toISOString();
     }
 
-    this.storage.save();
+    await this.saveWorkflow('REFUND_CLAIM', claim);
 
-    this.audit.log({
+    await this.audit.log({
       actorId: auth.user.id,
       actorName: auth.user.fullName,
       actorRole: auth.user.role,
@@ -431,8 +566,8 @@ export class ComplianceService {
     return claim;
   }
 
-  listAppeals(auth: AuthenticatedContext): AppealRecord[] {
-    const list = this.storage.db.appeals;
+  async listAppeals(auth: AuthenticatedContext): Promise<AppealRecord[]> {
+    const list = await this.listWorkflow('APPEAL', this.storage.db.appeals);
     if (auth.effectiveRole === 'UNIT') return list.filter((a) => a.unitId === auth.user.unitId);
     if (auth.effectiveRole === 'ASSOCIATE') {
       return list.filter((a) => auth.authorisedUnitIds.includes(a.unitId));
@@ -440,7 +575,7 @@ export class ComplianceService {
     return list;
   }
 
-  fileAppeal(
+  async fileAppeal(
     auth: AuthenticatedContext,
     body: {
       unitId?: string;
@@ -450,15 +585,20 @@ export class ComplianceService {
       grounds: string;
       attachmentName: string;
     },
-  ): AppealRecord {
+  ): Promise<AppealRecord> {
     const unitId = body.unitId ?? auth.user.unitId;
     if (!unitId) throw new BadRequestException('unitId is required');
-    const unit = this.storage.db.units.find((u) => u.id === unitId);
+    const unit = this.masterPersistence
+      ? await this.masterPersistence.findUnit(unitId).catch((error: unknown) => {
+          if (error instanceof NotFoundException) return undefined;
+          throw error;
+        })
+      : this.storage.db.units.find((u) => u.id === unitId);
     if (!unit) throw new NotFoundException('Unit not found');
 
     const appeal: AppealRecord = {
-      id: `APL-${Date.now()}`,
-      appealNo: `APL-2026-${String(this.storage.db.appeals.length + 10).padStart(3, '0')}`,
+      id: `APL-${randomUUID()}`,
+      appealNo: `APL-2026-${String((await this.listWorkflow('APPEAL', this.storage.db.appeals)).length + 10).padStart(3, '0')}`,
       unitId: unit.id,
       unitName: unit.name,
       orderNo: body.orderNo,
@@ -470,10 +610,14 @@ export class ComplianceService {
       assignedAuthorityId: 'usr-appellate-1',
       status: 'FILED',
     };
-    this.storage.db.appeals.unshift(appeal);
-    this.storage.save();
+    if (this.workflowPersistence) {
+      await this.workflowPersistence.insert('APPEAL', appeal);
+    } else {
+      this.storage.db.appeals.unshift(appeal);
+      this.storage.save();
+    }
 
-    this.audit.log({
+    await this.audit.log({
       actorId: auth.user.id,
       actorName: auth.user.fullName,
       actorRole: auth.user.role,
@@ -489,7 +633,7 @@ export class ComplianceService {
   /**
    * AP-02 & AP-03: Appellate Authority schedules hearing and passes order that updates demand & ledger automatically
    */
-  decideAppeal(
+  async decideAppeal(
     auth: AuthenticatedContext,
     id: string,
     body: {
@@ -501,7 +645,11 @@ export class ComplianceService {
       orderSummary?: string;
     },
   ) {
-    const appeal = this.storage.db.appeals.find((a) => a.id === id);
+    const appeal = await this.findWorkflow(
+      'APPEAL',
+      id,
+      this.storage.db.appeals,
+    );
     if (!appeal) throw new NotFoundException('Appeal not found');
 
     if (body.action === 'SCHEDULE_HEARING') {
@@ -517,7 +665,8 @@ export class ComplianceService {
       appeal.status = 'DECIDED';
 
       // AP-03: Auto-update demand & ledger
-      const demand = this.storage.db.demands.find(
+      const demands = await this.listWorkflow('DEMAND', this.storage.db.demands);
+      const demand = demands.find(
         (d) => d.id === appeal.demandId || d.demandNo === appeal.orderNo,
       );
       if (demand) {
@@ -532,12 +681,13 @@ export class ComplianceService {
           demand.balanceAmount = reduced;
           demand.status = reduced === 0 ? 'PAID' : 'PARTIAL';
         }
+        await this.saveWorkflow('DEMAND', demand);
       }
     }
 
-    this.storage.save();
+    await this.saveWorkflow('APPEAL', appeal);
 
-    this.audit.log({
+    await this.audit.log({
       actorId: auth.user.id,
       actorName: auth.user.fullName,
       actorRole: auth.user.role,
@@ -551,27 +701,31 @@ export class ComplianceService {
   }
 
   // --- S10: Defaulters & Recovery ---
-  listDefaulters(auth: AuthenticatedContext) {
-    const list = this.storage.db.defaulters;
+  async listDefaulters(auth: AuthenticatedContext): Promise<DefaulterRecord[]> {
+    const list = await this.listWorkflow('DEFAULTER', this.storage.db.defaulters);
     if (auth.effectiveRole === 'PT_OFFICER') {
       return list.filter((d) => d.jurisdictionId === auth.user.jurisdictionId);
     }
     return list;
   }
 
-  actionDefaulter(
+  async actionDefaulter(
     auth: AuthenticatedContext,
     id: string,
     body: { action: 'SEND_REMINDER' | 'ISSUE_RECOVERY_NOTICE' | 'RECOMMEND_CANCELLATION' },
   ) {
-    const def = this.storage.db.defaulters.find((d) => d.id === id);
+    const def = await this.findWorkflow(
+      'DEFAULTER',
+      id,
+      this.storage.db.defaulters,
+    );
     if (!def) throw new NotFoundException('Defaulter record not found');
 
     if (body.action === 'SEND_REMINDER') {
       def.reminderStage += 1;
       def.status = 'REMINDER_SENT';
-      this.storage.db.notifications.unshift({
-        id: `NOT-DEF-${Date.now()}`,
+      const notification: NotificationItem = {
+        id: `NOT-DEF-${randomUUID()}`,
         unitId: def.unitId,
         targetRole: 'UNIT',
         channel: 'SMS',
@@ -582,7 +736,12 @@ export class ComplianceService {
         deliveryStatus: 'DELIVERED',
         read: false,
         createdAt: new Date().toISOString(),
-      });
+      };
+      if (this.workflowPersistence) {
+        await this.workflowPersistence.insert('NOTIFICATION', notification);
+      } else {
+        this.storage.db.notifications.unshift(notification);
+      }
     } else if (body.action === 'ISSUE_RECOVERY_NOTICE') {
       def.recoveryNoticeNo = `REC-2026-${String(Date.now()).slice(-4)}`;
       def.recoveryNoticeAt = new Date().toISOString();
@@ -590,13 +749,21 @@ export class ComplianceService {
     } else {
       def.cancellationRecommended = true;
       def.status = 'CANCELLED';
-      const unit = this.storage.db.units.find((u) => u.id === def.unitId);
-      if (unit) unit.status = 'CANCELLED';
+      const unit = this.masterPersistence
+        ? await this.masterPersistence.findUnit(def.unitId).catch((error: unknown) => {
+            if (error instanceof NotFoundException) return undefined;
+            throw error;
+          })
+        : this.storage.db.units.find((u) => u.id === def.unitId);
+      if (unit) {
+        unit.status = 'CANCELLED';
+        if (this.masterPersistence) await this.masterPersistence.saveUnit(unit);
+      }
     }
 
-    this.storage.save();
+    await this.saveWorkflow('DEFAULTER', def);
 
-    this.audit.log({
+    await this.audit.log({
       actorId: auth.user.id,
       actorName: auth.user.fullName,
       actorRole: auth.user.role,

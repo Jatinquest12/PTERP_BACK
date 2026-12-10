@@ -20,7 +20,7 @@ describe('RBAC, PAN Masking, Maker-Checker & Audit Chain', () => {
     expect(maskPan('AABCA4821K', 'HELPDESK')).toBe('AABC****1K');
   });
 
-  it('blocks maker-checker self-approval on rule table changes', () => {
+  it('blocks maker-checker self-approval on rule table changes', async () => {
     const storage = new StorageService();
     const audit = new AuditService(storage);
     const engine = new EngineService(storage);
@@ -30,20 +30,26 @@ describe('RBAC, PAN Masking, Maker-Checker & Audit Chain', () => {
     const checker = storage.db.users.find((u) => u.id === 'usr-admin-2')!;
 
     expect(() => assertMakerChecker(maker.id, maker.id, 'RuleVersion')).toThrow();
-    expect(() => rules.decideRuleVersion('RULE-2026-DRAFT', 'APPROVE', maker)).toThrow();
+    await expect(
+      rules.decideRuleVersion('RULE-2026-DRAFT', 'APPROVE', maker),
+    ).rejects.toThrow();
 
-    const approved = rules.decideRuleVersion('RULE-2026-DRAFT', 'APPROVE', checker);
+    const approved = await rules.decideRuleVersion(
+      'RULE-2026-DRAFT',
+      'APPROVE',
+      checker,
+    );
     expect(approved.status).toBe('ACTIVE');
     expect(approved.approvedBy).toBe(checker.id);
   });
 
-  it('detects tampering in the SHA-256 audit log chain', () => {
+  it('detects tampering in the SHA-256 audit log chain', async () => {
     const storage = new StorageService();
     const audit = new AuditService(storage);
 
-    expect(audit.verifyChain().valid).toBe(true);
+    expect((await audit.verifyChain()).valid).toBe(true);
 
-    audit.log({
+    await audit.log({
       actorId: 'usr-unit-1',
       actorName: 'Aarav Shah',
       actorRole: 'UNIT',
@@ -52,11 +58,11 @@ describe('RBAC, PAN Masking, Maker-Checker & Audit Chain', () => {
       entityId: 'T-1',
       summary: 'Chain check',
     });
-    expect(audit.verifyChain().valid).toBe(true);
+    expect((await audit.verifyChain()).valid).toBe(true);
 
     // Tamper with an entry summary
     storage.db.auditLogs[0].summary = 'Tampered summary';
-    const check = audit.verifyChain();
+    const check = await audit.verifyChain();
     expect(check.valid).toBe(false);
     expect(check.brokenAtSeq).toBe(1);
   });

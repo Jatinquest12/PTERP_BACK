@@ -1,10 +1,14 @@
 import {
   BadRequestException,
   ForbiddenException,
+  Inject,
   Injectable,
   NotFoundException,
+  Optional,
+  ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
 import { AuditService } from '../common/audit.service.js';
 import type { AuthenticatedContext } from '../common/auth.guard.js';
 import { signSessionToken } from '../common/auth.guard.js';
@@ -17,40 +21,132 @@ import type {
   UnitSubRole,
   UserAccount,
 } from '../common/types.js';
+import { AuthPersistenceService } from './auth-persistence.service.js';
+import { AUTH_OTP_PROVIDER, type OtpProvider } from './otp-provider.js';
+
+const DEMO_ACCOUNTS = {
+  'unit@admin.com': 'UNIT',
+  'associate@admin.com': 'ASSOCIATE',
+  'pto@admin.com': 'PT_OFFICER',
+  'appeal@admin.com': 'APPELLATE_AUTHORITY',
+  'gidc@admin.com': 'GIDC_ADMIN_OFFICER',
+  'accounts@admin.com': 'ACCOUNTS_OFFICER',
+  'auditor@admin.com': 'LEADERSHIP_AUDITOR',
+  'sysadmin@admin.com': 'SYSTEM_ADMIN',
+  'helpdesk@admin.com': 'HELPDESK',
+} as const satisfies Record<string, StakeholderRole>;
 
 @Injectable()
 export class AuthService {
-  private readonly pendingOtps = new Map<string, { otp: string; userId: string; expiresAt: number }>();
+  private readonly pendingOtps = new Map<
+    string,
+    { otp: string; userId: string; expiresAt: number }
+  >();
+  private readonly legacyStorage?: StorageService;
+  private readonly legacyAudit?: AuditService;
 
   constructor(
-    private readonly storage: StorageService,
-    private readonly audit: AuditService,
-  ) {}
-
-  listDemoPersonas() {
-    return this.storage.db.users
-      .filter((u) => u.active)
-      .map((u) => ({
-        id: u.id,
-        username: u.username,
-        fullName: u.fullName,
-        role: u.role,
-        subRole: u.subRole,
-        unitId: u.unitId,
-        jurisdictionId: u.jurisdictionId,
-        designation: u.designation,
-      }));
+    storage?: StorageService,
+    audit?: AuditService,
+    private readonly authPersistence?: AuthPersistenceService,
+    @Optional()
+    @Inject(AUTH_OTP_PROVIDER)
+    private readonly otpProvider?: OtpProvider,
+  ) {
+    this.legacyStorage = storage;
+    this.legacyAudit = audit;
   }
 
-  initiateLogin(username: string, password: string) {
-    const user = this.storage.db.users.find((u) => u.username === username);
+  private get storage(): StorageService {
+    if (!this.legacyStorage) {
+      throw new ServiceUnavailableException(
+        'Legacy business storage is unavailable in production authentication.',
+      );
+    }
+    return this.legacyStorage;
+  }
+
+  private get audit(): AuditService {
+    if (!this.legacyAudit) {
+      throw new ServiceUnavailableException(
+        'Legacy business audit storage is unavailable in production authentication.',
+      );
+    }
+    return this.legacyAudit;
+  }
+
+  private get demoAuthEnabled(): boolean {
+    return (
+      process.env.NODE_ENV !== 'production' &&
+      process.env.PTERP_DEMO_AUTH_ENABLED === 'true'
+    );
+  }
+
+  listDemoPersonas() {
+    if (!this.demoAuthEnabled) return [];
+
+    return Object.entries(DEMO_ACCOUNTS).flatMap(([username, role]) => {
+      const user = this.storage.db.users.find(
+        (candidate) => candidate.role === role && candidate.active,
+      );
+      return user
+        ? [
+            {
+              id: user.id,
+              username,
+              fullName: user.fullName,
+              role: user.role,
+              subRole: user.subRole,
+              unitId: user.unitId,
+              jurisdictionId: user.jurisdictionId,
+              designation: user.designation,
+            },
+          ]
+        : [];
+    });
+  }
+
+  async initiateLogin(username: string, password: string, ipAddress = 'unknown') {
+    if (process.env.NODE_ENV === 'production') {
+      const normalizedUsername = username.trim().toLowerCase();
+      if (
+        Object.hasOwn(DEMO_ACCOUNTS, normalizedUsername)
+      ) {
+        throw new ServiceUnavailableException(
+          'Demo authentication is disabled. Production demo accounts cannot sign in.',
+        );
+      }
+      return this.initiateProductionLogin(username, password, ipAddress);
+    }
+    if (!this.demoAuthEnabled) {
+      throw new ServiceUnavailableException(
+        'Demo authentication is disabled. Configure a real OTP provider for non-demo sign-in.',
+      );
+    }
+
+    const normalizedUsername = username.trim().toLowerCase();
+    const demoRole =
+      DEMO_ACCOUNTS[normalizedUsername as keyof typeof DEMO_ACCOUNTS];
+    const user = demoRole
+      ? this.storage.db.users.find(
+          (candidate) => candidate.role === demoRole && candidate.active,
+        )
+      : this.storage.db.users.find(
+          (candidate) =>
+            candidate.username.toLowerCase() === normalizedUsername,
+        );
     if (!user) {
       throw new UnauthorizedException('Invalid user ID or password');
     }
     if (user.locked) {
-      throw new ForbiddenException('Account locked after repeated failed attempts. Contact Helpdesk.');
+      throw new ForbiddenException(
+        'Account locked after repeated failed attempts. Contact Helpdesk.',
+      );
     }
-    if (user.password !== password) {
+    const passwordMatches = demoRole
+      ? password === 'admin1234'
+      : user.password === password;
+    if (!passwordMatches) {
       user.failedAttempts += 1;
       if (user.failedAttempts >= 5) {
         user.locked = true;
@@ -70,7 +166,7 @@ export class AuthService {
     }
 
     user.failedAttempts = 0;
-    const otp = '482910';
+    const otp = '123456';
     const challengeId = `OTP-${Date.now()}`;
     this.pendingOtps.set(challengeId, {
       otp,
@@ -97,11 +193,23 @@ export class AuthService {
     };
   }
 
-  verifyOtpAndCreateSession(challengeId: string, otp: string) {
+  async verifyOtpAndCreateSession(
+    challengeId: string,
+    otp: string,
+    ipAddress = 'unknown',
+  ) {
+    if (process.env.NODE_ENV === 'production') {
+      return this.verifyProductionOtpAndCreateSession(
+        challengeId,
+        otp,
+        ipAddress,
+      );
+    }
     const challenge = this.pendingOtps.get(challengeId);
     if (!challenge || challenge.expiresAt < Date.now()) {
       throw new UnauthorizedException('OTP challenge expired or invalid');
     }
+
     if (challenge.otp !== otp.trim()) {
       throw new UnauthorizedException('Incorrect OTP');
     }
@@ -112,18 +220,149 @@ export class AuthService {
       throw new UnauthorizedException('User not found');
     }
 
-    return this.buildSessionPayload(user, 'LOGIN_SUCCESS', 'Authenticated via Password + OTP 2FA');
+    return this.buildSessionPayload(
+      user,
+      'LOGIN_SUCCESS',
+      'Authenticated via Password + OTP 2FA',
+    );
   }
 
-  demoSwitchSession(userId: string) {
+  private async initiateProductionLogin(
+    username: string,
+    password: string,
+    ipAddress: string,
+  ) {
+    if (!this.authPersistence) {
+      throw new ServiceUnavailableException(
+        'PostgreSQL authentication is unavailable.',
+      );
+    }
+    const identity = await this.authPersistence.authenticatePassword(
+      username,
+      password,
+      ipAddress,
+    );
+    if (!this.otpProvider) {
+      await this.authPersistence.recordLoginActivity(
+        identity.id,
+        identity.username,
+        identity.role,
+        'LOGIN_FAILED',
+        ipAddress,
+        'Production OTP provider is not configured',
+      );
+      throw new ServiceUnavailableException(
+        'Production OTP provider is not configured.',
+      );
+    }
+
+    const challengeId = randomUUID();
+    try {
+      const delivery = await this.otpProvider.sendOtp({
+        userId: identity.id,
+        mobile: identity.mobile,
+        challengeId,
+      });
+      const persistedChallengeId =
+        await this.authPersistence.createOtpChallenge(
+          identity,
+          challengeId,
+          delivery.providerReference,
+          delivery.expiresAt,
+          ipAddress,
+        );
+      return {
+        challengeId: persistedChallengeId,
+        maskedMobile: `${identity.mobile.slice(0, 2)}XXXXXX${identity.mobile.slice(-2)}`,
+      };
+    } catch (error) {
+      await this.authPersistence.recordLoginActivity(
+        identity.id,
+        identity.username,
+        identity.role,
+        'LOGIN_FAILED',
+        ipAddress,
+        'Production OTP provider could not issue a challenge',
+      );
+      if (error instanceof ServiceUnavailableException) throw error;
+      throw new ServiceUnavailableException(
+        'Production OTP provider is unavailable.',
+      );
+    }
+  }
+
+  private async verifyProductionOtpAndCreateSession(
+    challengeId: string,
+    otp: string,
+    ipAddress: string,
+  ) {
+    if (!this.authPersistence || !this.otpProvider) {
+      throw new ServiceUnavailableException(
+        'Production OTP authentication is unavailable.',
+      );
+    }
+    const challenge =
+      await this.authPersistence.getPendingOtpChallenge(challengeId);
+    if (!challenge) {
+      throw new UnauthorizedException('OTP challenge expired or invalid');
+    }
+
+    let verified = false;
+    try {
+      verified = await this.otpProvider.verifyOtp({
+        providerReference: challenge.providerReference,
+        otp,
+      });
+    } catch (error) {
+      if (error instanceof ServiceUnavailableException) throw error;
+      throw new ServiceUnavailableException(
+        'Production OTP provider is unavailable.',
+      );
+    }
+    if (!verified) {
+      await this.authPersistence.recordOtpFailure(challenge.id, ipAddress);
+      throw new UnauthorizedException('Incorrect OTP');
+    }
+
+    const session = await this.authPersistence.completeOtpChallenge(
+      challenge.id,
+      ipAddress,
+    );
+    const context = await this.authPersistence.resolveSession(session.token);
+    if (!context) {
+      throw new UnauthorizedException(
+        'Authentication account is no longer active',
+      );
+    }
+    return {
+      token: session.token,
+      user: sanitizeUser(context.user),
+      permissions: RBAC_MATRIX[context.user.role],
+      authorisedUnitIds: context.authorisedUnitIds,
+    };
+  }
+
+  async demoSwitchSession(userId: string) {
+    if (!this.demoAuthEnabled) {
+      throw new ForbiddenException('Demo role switching is disabled.');
+    }
+
     const user = this.storage.db.users.find((u) => u.id === userId && u.active);
     if (!user) {
       throw new NotFoundException('Demo persona not found');
     }
-    return this.buildSessionPayload(user, 'LOGIN_SUCCESS', 'Authenticated via Role Evaluation Switcher');
+    return this.buildSessionPayload(
+      user,
+      'LOGIN_SUCCESS',
+      'Authenticated via Role Evaluation Switcher',
+    );
   }
 
-  private buildSessionPayload(user: UserAccount, action: 'LOGIN_SUCCESS', details: string) {
+  private async buildSessionPayload(
+    user: UserAccount,
+    action: 'LOGIN_SUCCESS',
+    details: string,
+  ) {
     user.lastLoginAt = new Date().toISOString();
     const token = signSessionToken(user.id);
 
@@ -139,7 +378,7 @@ export class AuthService {
     });
     this.storage.save();
 
-    this.audit.log({
+    await this.audit.log({
       actorId: user.id,
       actorName: user.fullName,
       actorRole: user.role,
@@ -166,7 +405,9 @@ export class AuthService {
               .map((a) => a.unitId)
           : [];
 
-    const unit = user.unitId ? this.storage.db.units.find((u) => u.id === user.unitId) : undefined;
+    const unit = user.unitId
+      ? this.storage.db.units.find((u) => u.id === user.unitId)
+      : undefined;
 
     return {
       token,
@@ -180,7 +421,7 @@ export class AuthService {
   /**
    * UA-01: Unit self-registration using GIDC Unit ID, PAN, mobile & email verified by OTP
    */
-  registerUnitLogin(body: {
+  async registerUnitLogin(body: {
     gidcUnitId: string;
     pan: string;
     fullName: string;
@@ -190,15 +431,22 @@ export class AuthService {
     password: string;
   }) {
     const unit = this.storage.db.units.find(
-      (u) => u.gidcUnitId.toUpperCase() === body.gidcUnitId.trim().toUpperCase(),
+      (u) =>
+        u.gidcUnitId.toUpperCase() === body.gidcUnitId.trim().toUpperCase(),
     );
     if (!unit) {
-      throw new NotFoundException(`GIDC Unit ID ${body.gidcUnitId} not found in GIDC Unit Master`);
+      throw new NotFoundException(
+        `GIDC Unit ID ${body.gidcUnitId} not found in GIDC Unit Master`,
+      );
     }
     if (unit.pan.toUpperCase() !== body.pan.trim().toUpperCase()) {
-      throw new BadRequestException('PAN does not match GIDC Unit Master records');
+      throw new BadRequestException(
+        'PAN does not match GIDC Unit Master records',
+      );
     }
-    if (this.storage.db.users.some((u) => u.username === body.username.trim())) {
+    if (
+      this.storage.db.users.some((u) => u.username === body.username.trim())
+    ) {
       throw new BadRequestException('Username already taken');
     }
 
@@ -222,7 +470,7 @@ export class AuthService {
     this.storage.db.users.push(newUser);
     this.storage.save();
 
-    this.audit.log({
+    await this.audit.log({
       actorId: newUser.id,
       actorName: newUser.fullName,
       actorRole: 'UNIT',
@@ -249,13 +497,20 @@ export class AuthService {
         .filter((u) => u.unitId === auth.user.unitId)
         .map(sanitizeUser);
     }
-    if (['SYSTEM_ADMIN', 'LEADERSHIP_AUDITOR', 'HELPDESK', 'GIDC_ADMIN_OFFICER'].includes(auth.user.role)) {
+    if (
+      [
+        'SYSTEM_ADMIN',
+        'LEADERSHIP_AUDITOR',
+        'HELPDESK',
+        'GIDC_ADMIN_OFFICER',
+      ].includes(auth.user.role)
+    ) {
       return this.storage.db.users.map(sanitizeUser);
     }
     return [sanitizeUser(auth.user)];
   }
 
-  createSubUser(
+  async createSubUser(
     auth: AuthenticatedContext,
     body: {
       username: string;
@@ -267,9 +522,13 @@ export class AuthService {
     },
   ) {
     if (auth.user.role !== 'UNIT' || !auth.user.unitId) {
-      throw new ForbiddenException('Only a Unit administrator/signatory can create unit sub-users');
+      throw new ForbiddenException(
+        'Only a Unit administrator/signatory can create unit sub-users',
+      );
     }
-    if (this.storage.db.users.some((u) => u.username === body.username.trim())) {
+    if (
+      this.storage.db.users.some((u) => u.username === body.username.trim())
+    ) {
       throw new BadRequestException('Username already exists');
     }
 
@@ -292,7 +551,7 @@ export class AuthService {
     this.storage.db.users.push(subUser);
     this.storage.save();
 
-    this.audit.log({
+    await this.audit.log({
       actorId: auth.user.id,
       actorName: auth.user.fullName,
       actorRole: auth.user.role,
@@ -310,15 +569,19 @@ export class AuthService {
    */
   listAssociateAuthorisations(auth: AuthenticatedContext) {
     if (auth.user.role === 'UNIT') {
-      return this.storage.db.associateAuthorisations.filter((a) => a.unitId === auth.user.unitId);
+      return this.storage.db.associateAuthorisations.filter(
+        (a) => a.unitId === auth.user.unitId,
+      );
     }
     if (auth.user.role === 'ASSOCIATE') {
-      return this.storage.db.associateAuthorisations.filter((a) => a.associateUserId === auth.user.id);
+      return this.storage.db.associateAuthorisations.filter(
+        (a) => a.associateUserId === auth.user.id,
+      );
     }
     return this.storage.db.associateAuthorisations;
   }
 
-  requestAssociateAuthorisation(
+  async requestAssociateAuthorisation(
     auth: AuthenticatedContext,
     body: {
       unitId: string;
@@ -328,9 +591,13 @@ export class AuthService {
     },
   ) {
     if (auth.user.role !== 'ASSOCIATE') {
-      throw new ForbiddenException('Only an Associate can request authorisation from a unit');
+      throw new ForbiddenException(
+        'Only an Associate can request authorisation from a unit',
+      );
     }
-    const unit = this.storage.db.units.find((u) => u.id === body.unitId || u.gidcUnitId === body.unitId);
+    const unit = this.storage.db.units.find(
+      (u) => u.id === body.unitId || u.gidcUnitId === body.unitId,
+    );
     if (!unit) {
       throw new NotFoundException('Target unit not found');
     }
@@ -348,7 +615,7 @@ export class AuthService {
     this.storage.db.associateAuthorisations.unshift(record);
     this.storage.save();
 
-    this.audit.log({
+    await this.audit.log({
       actorId: auth.user.id,
       actorName: auth.user.fullName,
       actorRole: auth.user.role,
@@ -360,18 +627,22 @@ export class AuthService {
     return record;
   }
 
-  approveOrRevokeAuthorisation(
+  async approveOrRevokeAuthorisation(
     auth: AuthenticatedContext,
     id: string,
     decision: 'APPROVE' | 'REVOKE',
     eSignRef?: string,
   ) {
-    const record = this.storage.db.associateAuthorisations.find((a) => a.id === id);
+    const record = this.storage.db.associateAuthorisations.find(
+      (a) => a.id === id,
+    );
     if (!record) {
       throw new NotFoundException('Authorisation record not found');
     }
     if (auth.user.role !== 'UNIT' || auth.user.unitId !== record.unitId) {
-      throw new ForbiddenException('Only the owning Unit may approve or revoke associate authorisation');
+      throw new ForbiddenException(
+        'Only the owning Unit may approve or revoke associate authorisation',
+      );
     }
 
     if (decision === 'APPROVE') {
@@ -385,11 +656,14 @@ export class AuthService {
     }
     this.storage.save();
 
-    this.audit.log({
+    await this.audit.log({
       actorId: auth.user.id,
       actorName: auth.user.fullName,
       actorRole: auth.user.role,
-      action: decision === 'APPROVE' ? 'ASSOCIATE_AUTH_APPROVED' : 'ASSOCIATE_AUTH_REVOKED',
+      action:
+        decision === 'APPROVE'
+          ? 'ASSOCIATE_AUTH_APPROVED'
+          : 'ASSOCIATE_AUTH_REVOKED',
       entityType: 'AssociateAuthorisation',
       entityId: record.id,
       summary: `${decision} associate authorisation for ${record.associateName} (${record.unitId})`,
@@ -406,9 +680,14 @@ export class AuthService {
     return this.storage.db.officerDelegations;
   }
 
-  createDelegation(
+  async createDelegation(
     auth: AuthenticatedContext,
-    body: { toUserId: string; validFrom: string; validTo: string; reason: string },
+    body: {
+      toUserId: string;
+      validFrom: string;
+      validTo: string;
+      reason: string;
+    },
   ) {
     const allowedOfficerRoles: StakeholderRole[] = [
       'PT_OFFICER',
@@ -418,9 +697,13 @@ export class AuthService {
       'SYSTEM_ADMIN',
     ];
     if (!allowedOfficerRoles.includes(auth.user.role)) {
-      throw new ForbiddenException('Only officers/admins can delegate authority');
+      throw new ForbiddenException(
+        'Only officers/admins can delegate authority',
+      );
     }
-    const target = this.storage.db.users.find((u) => u.id === body.toUserId && u.active);
+    const target = this.storage.db.users.find(
+      (u) => u.id === body.toUserId && u.active,
+    );
     if (!target) {
       throw new NotFoundException('Substitute officer not found');
     }
@@ -442,7 +725,7 @@ export class AuthService {
     this.storage.db.officerDelegations.unshift(del);
     this.storage.save();
 
-    this.audit.log({
+    await this.audit.log({
       actorId: auth.user.id,
       actorName: auth.user.fullName,
       actorRole: auth.user.role,
@@ -459,15 +742,27 @@ export class AuthService {
    * UA-07 & UA-08: Login history & controlled access recovery
    */
   listLoginHistory(auth: AuthenticatedContext) {
-    if (['SYSTEM_ADMIN', 'LEADERSHIP_AUDITOR', 'HELPDESK'].includes(auth.user.role)) {
+    if (
+      ['SYSTEM_ADMIN', 'LEADERSHIP_AUDITOR', 'HELPDESK'].includes(
+        auth.user.role,
+      )
+    ) {
       return this.storage.db.loginActivities;
     }
-    return this.storage.db.loginActivities.filter((l) => l.userId === auth.user.id);
+    return this.storage.db.loginActivities.filter(
+      (l) => l.userId === auth.user.id,
+    );
   }
 
-  unlockOrResetAccess(auth: AuthenticatedContext, userId: string, reason: string) {
+  async unlockOrResetAccess(
+    auth: AuthenticatedContext,
+    userId: string,
+    reason: string,
+  ) {
     if (!['SYSTEM_ADMIN', 'HELPDESK'].includes(auth.user.role)) {
-      throw new ForbiddenException('Only System Admin or Helpdesk can perform controlled access recovery');
+      throw new ForbiddenException(
+        'Only System Admin or Helpdesk can perform controlled access recovery',
+      );
     }
     const user = this.storage.db.users.find((u) => u.id === userId);
     if (!user) {
@@ -489,7 +784,7 @@ export class AuthService {
     });
     this.storage.save();
 
-    this.audit.log({
+    await this.audit.log({
       actorId: auth.user.id,
       actorName: auth.user.fullName,
       actorRole: auth.user.role,

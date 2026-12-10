@@ -1,0 +1,2 @@
+ALTER TABLE "workflow_records" DROP CONSTRAINT "workflow_records_entity_type_ck";--> statement-breakpoint
+ALTER TABLE "workflow_records" ADD CONSTRAINT "workflow_records_entity_type_ck" CHECK ("workflow_records"."entity_type" IN ('PT_RETURN', 'CERTIFICATE', 'CHALLAN', 'PAYMENT_EXCEPTION', 'DEMAND', 'SCRUTINY_CASE', 'REFUND_CLAIM', 'APPEAL', 'DEFAULTER', 'VAULT_DOCUMENT', 'NOTIFICATION', 'TEMPLATE', 'WORKFLOW_SLA', 'HELPDESK_TICKET'));

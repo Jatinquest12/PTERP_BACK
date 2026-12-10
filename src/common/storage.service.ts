@@ -11,6 +11,12 @@ export class StorageService {
   private readonly dbFilePath: string;
 
   constructor() {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error(
+        'The application still uses JSON storage for business data and cannot run in production.',
+      );
+    }
+
     const isTest = process.env.NODE_ENV === 'test' || Boolean(process.env.VITEST);
     this.persistToDisk = !isTest;
     const dataDir = join(process.cwd(), 'data');

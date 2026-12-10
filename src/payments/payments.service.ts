@@ -1,24 +1,74 @@
+import { randomUUID } from 'node:crypto';
 import {
   BadRequestException,
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { AuditService } from '../common/audit.service.js';
 import type { AuthenticatedContext } from '../common/auth.guard.js';
 import { assertMakerChecker } from '../common/rbac.js';
 import { StorageService } from '../common/storage.service.js';
-import type { ChallanRecord, DemandRecord } from '../common/types.js';
+import type {
+  ChallanRecord,
+  DemandRecord,
+  PaymentException,
+  CertificateRecord,
+} from '../common/types.js';
+import {
+  WorkflowPersistenceService,
+  type WorkflowEntityType,
+  type WorkflowRecord,
+} from '../database/workflow-persistence.service.js';
+import { GidcMasterPersistenceService } from '../database/gidc-master-persistence.service.js';
+import { RegistrationPersistenceService } from '../registrations/registration-persistence.service.js';
 
 @Injectable()
 export class PaymentsService {
   constructor(
     private readonly storage: StorageService,
     private readonly audit: AuditService,
+    @Optional() private readonly workflowPersistence?: WorkflowPersistenceService,
+    @Optional() private readonly masterPersistence?: GidcMasterPersistenceService,
+    @Optional() private readonly registrationPersistence?: RegistrationPersistenceService,
   ) {}
 
-  listChallans(auth: AuthenticatedContext): ChallanRecord[] {
-    const list = this.storage.db.challans;
+  private listWorkflow<T extends WorkflowRecord>(
+    entityType: WorkflowEntityType,
+    fallback: T[],
+  ): Promise<T[]> {
+    return this.workflowPersistence
+      ? this.workflowPersistence.list<T>(entityType)
+      : Promise.resolve(fallback);
+  }
+
+  private async findWorkflow<T extends WorkflowRecord>(
+    entityType: WorkflowEntityType,
+    id: string,
+    fallback: T[],
+  ): Promise<T | undefined> {
+    if (this.workflowPersistence) {
+      try {
+        return await this.workflowPersistence.find<T>(entityType, id);
+      } catch (error) {
+        if (error instanceof NotFoundException) return undefined;
+        throw error;
+      }
+    }
+    return fallback.find((item) => item.id === id);
+  }
+
+  private async saveWorkflow<T extends WorkflowRecord>(
+    entityType: WorkflowEntityType,
+    record: T,
+  ): Promise<void> {
+    if (this.workflowPersistence) await this.workflowPersistence.save(entityType, record);
+    else this.storage.save();
+  }
+
+  async listChallans(auth: AuthenticatedContext): Promise<ChallanRecord[]> {
+    const list = await this.listWorkflow('CHALLAN', this.storage.db.challans);
     if (auth.effectiveRole === 'UNIT') {
       return list.filter((c) => c.unitId === auth.user.unitId);
     }
@@ -29,11 +79,11 @@ export class PaymentsService {
   }
 
   listExceptions() {
-    return this.storage.db.paymentExceptions;
+    return this.listWorkflow('PAYMENT_EXCEPTION', this.storage.db.paymentExceptions);
   }
 
-  listDemands(auth: AuthenticatedContext): DemandRecord[] {
-    const list = this.storage.db.demands;
+  async listDemands(auth: AuthenticatedContext): Promise<DemandRecord[]> {
+    const list = await this.listWorkflow('DEMAND', this.storage.db.demands);
     if (auth.effectiveRole === 'UNIT') {
       return list.filter((d) => d.unitId === auth.user.unitId);
     }
@@ -46,7 +96,7 @@ export class PaymentsService {
     return list;
   }
 
-  generateChallan(
+  async generateChallan(
     auth: AuthenticatedContext,
     body: {
       unitId?: string;
@@ -57,10 +107,15 @@ export class PaymentsService {
       penalty?: number;
       demandId?: string;
     },
-  ): ChallanRecord {
+  ): Promise<ChallanRecord> {
     const unitId = body.unitId ?? auth.user.unitId;
     if (!unitId) throw new BadRequestException('unitId is required');
-    const unit = this.storage.db.units.find((u) => u.id === unitId);
+    const unit = this.masterPersistence
+      ? await this.masterPersistence.findUnit(unitId).catch((error: unknown) => {
+          if (error instanceof NotFoundException) return undefined;
+          throw error;
+        })
+      : this.storage.db.units.find((u) => u.id === unitId);
     if (!unit) throw new NotFoundException('Unit not found');
 
     const totalAmount =
@@ -73,12 +128,13 @@ export class PaymentsService {
       throw new BadRequestException('Challan amount must be greater than zero');
     }
 
+    const challans = await this.listWorkflow('CHALLAN', this.storage.db.challans);
     const challanNo = `CHL-${body.period.replace('-', '')}-${String(
-      this.storage.db.challans.length + 201,
+      challans.length + 201,
     ).padStart(4, '0')}`;
 
     const challan: ChallanRecord = {
-      id: `CHL-${Date.now()}`,
+      id: `CHL-${randomUUID()}`,
       challanNo,
       unitId: unit.id,
       unitName: unit.name,
@@ -97,10 +153,14 @@ export class PaymentsService {
       createdAt: new Date().toISOString(),
     };
 
-    this.storage.db.challans.unshift(challan);
-    this.storage.save();
+    if (this.workflowPersistence) {
+      await this.workflowPersistence.insert('CHALLAN', challan);
+    } else {
+      this.storage.db.challans.unshift(challan);
+      this.storage.save();
+    }
 
-    this.audit.log({
+    await this.audit.log({
       actorId: auth.user.id,
       actorName: auth.user.fullName,
       actorRole: auth.user.role,
@@ -116,7 +176,7 @@ export class PaymentsService {
   /**
    * PY-02, PY-04, PY-07: Online payment with double-posting guard, failed/pending simulation & QR receipt
    */
-  payChallan(
+  async payChallan(
     auth: AuthenticatedContext,
     id: string,
     body: {
@@ -124,7 +184,11 @@ export class PaymentsService {
       simulateOutcome?: 'SUCCESS' | 'PENDING' | 'FAILED';
     },
   ) {
-    const challan = this.storage.db.challans.find((c) => c.id === id);
+    const challan = await this.findWorkflow(
+      'CHALLAN',
+      id,
+      this.storage.db.challans,
+    );
     if (!challan) throw new NotFoundException('Challan not found');
 
     if (auth.effectiveRole === 'UNIT' && challan.unitId !== auth.user.unitId) {
@@ -145,8 +209,8 @@ export class PaymentsService {
 
     if (outcome === 'FAILED') {
       challan.status = 'FAILED';
-      this.storage.db.paymentExceptions.unshift({
-        id: `EXC-${Date.now()}`,
+      const exception: PaymentException = {
+        id: `EXC-${randomUUID()}`,
         challanNo: challan.challanNo,
         unitId: challan.unitId,
         unitName: challan.unitName,
@@ -157,15 +221,23 @@ export class PaymentsService {
         status: 'OPEN',
         assignedToRole: 'ACCOUNTS_OFFICER',
         createdAt: new Date().toISOString(),
-      });
-      this.storage.save();
+      };
+      if (this.workflowPersistence) {
+        await Promise.all([
+          this.workflowPersistence.save('CHALLAN', challan),
+          this.workflowPersistence.insert('PAYMENT_EXCEPTION', exception),
+        ]);
+      } else {
+        this.storage.db.paymentExceptions.unshift(exception);
+        this.storage.save();
+      }
       return { challan, status: 'FAILED', message: 'Payment failed and logged for retry / accounts check' };
     }
 
     if (outcome === 'PENDING') {
       challan.status = 'PENDING_BANK';
-      this.storage.db.paymentExceptions.unshift({
-        id: `EXC-${Date.now()}`,
+      const exception: PaymentException = {
+        id: `EXC-${randomUUID()}`,
         challanNo: challan.challanNo,
         unitId: challan.unitId,
         unitName: challan.unitName,
@@ -176,18 +248,29 @@ export class PaymentsService {
         status: 'OPEN',
         assignedToRole: 'ACCOUNTS_OFFICER',
         createdAt: new Date().toISOString(),
-      });
-      this.storage.save();
+      };
+      if (this.workflowPersistence) {
+        await Promise.all([
+          this.workflowPersistence.save('CHALLAN', challan),
+          this.workflowPersistence.insert('PAYMENT_EXCEPTION', exception),
+        ]);
+      } else {
+        this.storage.db.paymentExceptions.unshift(exception);
+        this.storage.save();
+      }
       return { challan, status: 'PENDING_BANK', message: 'Awaiting bank treasury scroll confirmation' };
     }
 
     return this.markChallanPaid(challan, auth, gatewayRef);
   }
 
-  private markChallanPaid(challan: ChallanRecord, auth: AuthenticatedContext, gatewayRef: string) {
+  private async markChallanPaid(challan: ChallanRecord, auth: AuthenticatedContext, gatewayRef: string) {
     const paidAt = new Date().toISOString();
+    const certificates = this.registrationPersistence
+      ? await this.registrationPersistence.listCertificates()
+      : this.storage.db.certificates;
     const receiptNo = `RCPT-${challan.period.replace('-', '')}-${String(
-      this.storage.db.certificates.length + 300,
+      certificates.length + 300,
     )}`;
     const qrToken = `QR-${receiptNo}`;
 
@@ -199,34 +282,46 @@ export class PaymentsService {
 
     // Update linked return
     if (challan.returnId) {
-      const ret = this.storage.db.returns.find((r) => r.id === challan.returnId);
+      const ret = await this.findWorkflow(
+        'PT_RETURN',
+        challan.returnId,
+        this.storage.db.returns,
+      );
       if (ret && ret.status === 'FILED_UNPAID') {
         ret.status = 'FILED_PAID';
+        await this.saveWorkflow('PT_RETURN', ret);
       }
     }
 
     // Update open demands for period if penalty/demand challan
     if (challan.penalty > 0) {
-      for (const d of this.storage.db.demands) {
+      const demands = await this.listWorkflow('DEMAND', this.storage.db.demands);
+      for (const d of demands) {
         if (d.unitId === challan.unitId && d.period === challan.period && d.balanceAmount > 0) {
           const applied = Math.min(d.balanceAmount, challan.penalty);
           d.paidAmount += applied;
           d.balanceAmount -= applied;
           d.status = d.balanceAmount === 0 ? 'PAID' : 'PARTIAL';
+          await this.saveWorkflow('DEMAND', d);
         }
       }
     }
 
     // Resolve non-payer defaulter records
-    for (const def of this.storage.db.defaulters) {
+    const defaulters = await this.listWorkflow(
+      'DEFAULTER',
+      this.storage.db.defaulters,
+    );
+    for (const def of defaulters) {
       if (def.unitId === challan.unitId && def.period === challan.period) {
         def.status = 'RESOLVED';
+        await this.saveWorkflow('DEFAULTER', def);
       }
     }
 
     // Issue QR Receipt
-    this.storage.db.certificates.unshift({
-      id: `CERT-RCPT-${Date.now()}`,
+    const receipt: CertificateRecord = {
+      id: `CERT-RCPT-${randomUUID()}`,
       certificateNo: receiptNo,
       type: 'RECEIPT',
       unitId: challan.unitId,
@@ -236,11 +331,21 @@ export class PaymentsService {
       status: 'VALID',
       qrToken,
       payloadSummary: `PT Payment Receipt | ₹${challan.totalAmount} | Ref ${gatewayRef}`,
-    });
+    };
 
-    this.storage.save();
+    if (this.workflowPersistence) {
+      await this.workflowPersistence.save('CHALLAN', challan);
+    } else {
+      this.storage.save();
+    }
+    if (this.registrationPersistence) {
+      await this.registrationPersistence.saveCertificate(receipt);
+    } else {
+      this.storage.db.certificates.unshift(receipt);
+      this.storage.save();
+    }
 
-    this.audit.log({
+    await this.audit.log({
       actorId: auth.user.id,
       actorName: auth.user.fullName,
       actorRole: auth.user.role,
@@ -257,26 +362,32 @@ export class PaymentsService {
   /**
    * PY-05: Automated daily reconciliation & PY-06 Accounts Officer exception resolution
    */
-  runAutoReconciliation(auth: AuthenticatedContext) {
+  async runAutoReconciliation(auth: AuthenticatedContext) {
     let reconciledCount = 0;
-    for (const c of this.storage.db.challans) {
+    const challans = await this.listWorkflow('CHALLAN', this.storage.db.challans);
+    for (const c of challans) {
       if (c.status === 'PAID' && !c.reconciled) {
         c.reconciled = true;
         c.reconciledAt = new Date().toISOString();
         c.reconciledBy = auth.user.id;
         reconciledCount += 1;
+        await this.saveWorkflow('CHALLAN', c);
 
         if (c.returnId) {
-          const ret = this.storage.db.returns.find((r) => r.id === c.returnId);
+          const ret = await this.findWorkflow(
+            'PT_RETURN',
+            c.returnId,
+            this.storage.db.returns,
+          );
           if (ret && ret.status === 'FILED_PAID') {
             ret.status = 'CLOSED';
+            await this.saveWorkflow('PT_RETURN', ret);
           }
         }
       }
     }
-    this.storage.save();
 
-    this.audit.log({
+    await this.audit.log({
       actorId: auth.user.id,
       actorName: auth.user.fullName,
       actorRole: auth.user.role,
@@ -289,12 +400,16 @@ export class PaymentsService {
     return { reconciledCount };
   }
 
-  resolveException(
+  async resolveException(
     auth: AuthenticatedContext,
     exceptionId: string,
     body: { action: 'MATCH_AND_MARK_PAID' | 'REFUND_DUPLICATE'; note: string },
   ) {
-    const exc = this.storage.db.paymentExceptions.find((e) => e.id === exceptionId);
+    const exc = await this.findWorkflow(
+      'PAYMENT_EXCEPTION',
+      exceptionId,
+      this.storage.db.paymentExceptions,
+    );
     if (!exc) throw new NotFoundException('Payment exception not found');
 
     exc.resolutionNote = body.note;
@@ -302,20 +417,21 @@ export class PaymentsService {
 
     if (body.action === 'MATCH_AND_MARK_PAID') {
       exc.status = 'RESOLVED_MATCHED';
-      const challan = this.storage.db.challans.find((c) => c.challanNo === exc.challanNo);
+      const challans = await this.listWorkflow('CHALLAN', this.storage.db.challans);
+      const challan = challans.find((c) => c.challanNo === exc.challanNo);
       if (challan && challan.status !== 'PAID') {
         challan.reconciled = true;
         challan.reconciledAt = exc.resolvedAt;
         challan.reconciledBy = auth.user.id;
-        this.markChallanPaid(challan, auth, exc.gatewayRef);
+        await this.markChallanPaid(challan, auth, exc.gatewayRef);
       }
     } else {
       exc.status = 'RESOLVED_REFUNDED';
     }
 
-    this.storage.save();
+    await this.saveWorkflow('PAYMENT_EXCEPTION', exc);
 
-    this.audit.log({
+    await this.audit.log({
       actorId: auth.user.id,
       actorName: auth.user.fullName,
       actorRole: auth.user.role,
@@ -331,16 +447,22 @@ export class PaymentsService {
   /**
    * LF-03, LF-04, LF-05: Penalty demand & waiver approval
    */
-  raisePenaltyDemand(
+  async raisePenaltyDemand(
     auth: AuthenticatedContext,
     body: { unitId: string; period: string; amount: number; reason: string; dueDate: string },
-  ): DemandRecord {
-    const unit = this.storage.db.units.find((u) => u.id === body.unitId);
+  ): Promise<DemandRecord> {
+    const unit = this.masterPersistence
+      ? await this.masterPersistence.findUnit(body.unitId).catch((error: unknown) => {
+          if (error instanceof NotFoundException) return undefined;
+          throw error;
+        })
+      : this.storage.db.units.find((u) => u.id === body.unitId);
     if (!unit) throw new NotFoundException('Unit not found');
 
+    const demands = await this.listWorkflow('DEMAND', this.storage.db.demands);
     const demand: DemandRecord = {
-      id: `DEM-${Date.now()}`,
-      demandNo: `DEM-2026-${String(this.storage.db.demands.length + 301).padStart(4, '0')}`,
+      id: `DEM-${randomUUID()}`,
+      demandNo: `DEM-2026-${String(demands.length + 301).padStart(4, '0')}`,
       unitId: unit.id,
       unitName: unit.name,
       jurisdictionId: unit.jurisdictionId,
@@ -357,10 +479,14 @@ export class PaymentsService {
       createdAt: new Date().toISOString(),
     };
 
-    this.storage.db.demands.unshift(demand);
-    this.storage.save();
+    if (this.workflowPersistence) {
+      await this.workflowPersistence.insert('DEMAND', demand);
+    } else {
+      this.storage.db.demands.unshift(demand);
+      this.storage.save();
+    }
 
-    this.audit.log({
+    await this.audit.log({
       actorId: auth.user.id,
       actorName: auth.user.fullName,
       actorRole: auth.user.role,
@@ -373,12 +499,16 @@ export class PaymentsService {
     return demand;
   }
 
-  requestWaiver(
+  async requestWaiver(
     auth: AuthenticatedContext,
     demandId: string,
     body: { requestedAmount: number; reason: string },
   ) {
-    const demand = this.storage.db.demands.find((d) => d.id === demandId);
+    const demand = await this.findWorkflow(
+      'DEMAND',
+      demandId,
+      this.storage.db.demands,
+    );
     if (!demand) throw new NotFoundException('Demand not found');
     if (body.requestedAmount <= 0 || body.requestedAmount > demand.balanceAmount) {
       throw new BadRequestException('Waiver amount must be between ₹1 and current balance');
@@ -392,9 +522,9 @@ export class PaymentsService {
       requestedAt: new Date().toISOString(),
       requiredDesignation: body.requestedAmount > 2000 ? 'GIDC_ADMIN_OFFICER' : 'PT_OFFICER',
     };
-    this.storage.save();
+    await this.saveWorkflow('DEMAND', demand);
 
-    this.audit.log({
+    await this.audit.log({
       actorId: auth.user.id,
       actorName: auth.user.fullName,
       actorRole: auth.user.role,
@@ -407,12 +537,16 @@ export class PaymentsService {
     return demand;
   }
 
-  decideWaiver(
+  async decideWaiver(
     auth: AuthenticatedContext,
     demandId: string,
     body: { decision: 'APPROVED' | 'REJECTED' },
   ) {
-    const demand = this.storage.db.demands.find((d) => d.id === demandId);
+    const demand = await this.findWorkflow(
+      'DEMAND',
+      demandId,
+      this.storage.db.demands,
+    );
     if (!demand || !demand.waiverRequest) {
       throw new NotFoundException('Waiver request not found');
     }
@@ -435,9 +569,9 @@ export class PaymentsService {
       demand.status = 'OPEN';
     }
 
-    this.storage.save();
+    await this.saveWorkflow('DEMAND', demand);
 
-    this.audit.log({
+    await this.audit.log({
       actorId: auth.user.id,
       actorName: auth.user.fullName,
       actorRole: auth.user.role,
