@@ -5,6 +5,7 @@ const originalDeploymentEnvironment = process.env.PTERP_DEPLOYMENT_ENV;
 const originalNodeEnvironment = process.env.NODE_ENV;
 const originalSimulationMode = process.env.PTERP_SIMULATION_MODE;
 const originalSimulationSecret = process.env.PTERP_SIMULATION_SECRET;
+const originalDemoAuthEnabled = process.env.PTERP_DEMO_AUTH_ENABLED;
 
 afterEach(() => {
   if (originalDeploymentEnvironment === undefined) delete process.env.PTERP_DEPLOYMENT_ENV;
@@ -15,6 +16,8 @@ afterEach(() => {
   else process.env.PTERP_SIMULATION_MODE = originalSimulationMode;
   if (originalSimulationSecret === undefined) delete process.env.PTERP_SIMULATION_SECRET;
   else process.env.PTERP_SIMULATION_SECRET = originalSimulationSecret;
+  if (originalDemoAuthEnabled === undefined) delete process.env.PTERP_DEMO_AUTH_ENABLED;
+  else process.env.PTERP_DEMO_AUTH_ENABLED = originalDemoAuthEnabled;
 });
 
 describe('SimulatedOtpProvider', () => {
@@ -59,5 +62,26 @@ describe('SimulatedOtpProvider', () => {
         challengeId: 'challenge-id',
       }),
     ).rejects.toThrow('OTP simulation is only available');
+  });
+
+  it('uses the fixed prototype OTP only when demo auth is enabled in staging', async () => {
+    process.env.PTERP_DEPLOYMENT_ENV = 'staging';
+    process.env.PTERP_SIMULATION_MODE = 'true';
+    process.env.PTERP_DEMO_AUTH_ENABLED = 'true';
+
+    const provider = new SimulatedOtpProvider();
+    const challenge = await provider.sendOtp({
+      userId: 'demo-user',
+      mobile: '+15555550100',
+      challengeId: 'demo-challenge-id',
+    });
+
+    expect(challenge.simulationCode).toBe('123456');
+    await expect(
+      provider.verifyOtp({
+        providerReference: challenge.providerReference,
+        otp: '123456',
+      }),
+    ).resolves.toBe(true);
   });
 });

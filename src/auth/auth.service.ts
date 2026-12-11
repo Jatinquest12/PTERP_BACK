@@ -22,20 +22,13 @@ import type {
   UserAccount,
 } from '../common/types.js';
 import { AuthPersistenceService } from './auth-persistence.service.js';
-import { requireSimulationEnabled } from '../common/runtime-config.js';
+import {
+  getDeploymentEnvironment,
+  isSimulationEnabled,
+  requireSimulationEnabled,
+} from '../common/runtime-config.js';
 import { AUTH_OTP_PROVIDER, type OtpProvider } from './otp-provider.js';
-
-const DEMO_ACCOUNTS = {
-  'unit@admin.com': 'UNIT',
-  'associate@admin.com': 'ASSOCIATE',
-  'pto@admin.com': 'PT_OFFICER',
-  'appeal@admin.com': 'APPELLATE_AUTHORITY',
-  'gidc@admin.com': 'GIDC_ADMIN_OFFICER',
-  'accounts@admin.com': 'ACCOUNTS_OFFICER',
-  'auditor@admin.com': 'LEADERSHIP_AUDITOR',
-  'sysadmin@admin.com': 'SYSTEM_ADMIN',
-  'helpdesk@admin.com': 'HELPDESK',
-} as const satisfies Record<string, StakeholderRole>;
+import { DEMO_ACCOUNT_ROLES } from './demo-accounts.js';
 
 @Injectable()
 export class AuthService {
@@ -77,16 +70,31 @@ export class AuthService {
   }
 
   private get demoAuthEnabled(): boolean {
-    return (
-      process.env.NODE_ENV !== 'production' &&
-      process.env.PTERP_DEMO_AUTH_ENABLED === 'true'
-    );
+    if (process.env.PTERP_DEMO_AUTH_ENABLED !== 'true') return false;
+
+    const deploymentEnvironment = getDeploymentEnvironment();
+    if (process.env.NODE_ENV === 'production') {
+      return (
+        deploymentEnvironment === 'staging' && isSimulationEnabled()
+      );
+    }
+
+    return deploymentEnvironment !== 'production';
   }
 
-  listDemoPersonas() {
+  async listDemoPersonas() {
     if (!this.demoAuthEnabled) return [];
 
-    return Object.entries(DEMO_ACCOUNTS).flatMap(([username, role]) => {
+    if (process.env.NODE_ENV === 'production') {
+      if (!this.authPersistence) {
+        throw new ServiceUnavailableException(
+          'PostgreSQL demo authentication is unavailable.',
+        );
+      }
+      return this.authPersistence.listDemoPersonas(DEMO_ACCOUNT_ROLES);
+    }
+
+    return Object.entries(DEMO_ACCOUNT_ROLES).flatMap(([username, role]) => {
       const user = this.storage.db.users.find(
         (candidate) => candidate.role === role && candidate.active,
       );
@@ -108,11 +116,10 @@ export class AuthService {
   }
 
   async initiateLogin(username: string, password: string, ipAddress = 'unknown') {
+    const normalizedUsername = username.trim().toLowerCase();
+    const isDemoAccount = Object.hasOwn(DEMO_ACCOUNT_ROLES, normalizedUsername);
     if (process.env.NODE_ENV === 'production') {
-      const normalizedUsername = username.trim().toLowerCase();
-      if (
-        Object.hasOwn(DEMO_ACCOUNTS, normalizedUsername)
-      ) {
+      if (isDemoAccount && !this.demoAuthEnabled) {
         throw new ServiceUnavailableException(
           'Demo authentication is disabled. Production demo accounts cannot sign in.',
         );
@@ -125,9 +132,10 @@ export class AuthService {
       );
     }
 
-    const normalizedUsername = username.trim().toLowerCase();
     const demoRole =
-      DEMO_ACCOUNTS[normalizedUsername as keyof typeof DEMO_ACCOUNTS];
+      DEMO_ACCOUNT_ROLES[
+        normalizedUsername as keyof typeof DEMO_ACCOUNT_ROLES
+      ];
     const user = demoRole
       ? this.storage.db.users.find(
           (candidate) => candidate.role === demoRole && candidate.active,

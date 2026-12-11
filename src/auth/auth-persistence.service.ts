@@ -158,6 +158,70 @@ export class AuthPersistenceService {
     private readonly database: NodePgDatabase<typeof schema>,
   ) {}
 
+  async listDemoPersonas(
+    demoAccountRoles: Record<string, StakeholderRole>,
+  ) {
+    const now = new Date();
+    const personas = await Promise.all(
+      Object.entries(demoAccountRoles).map(async ([username, expectedRole]) => {
+        const [record] = await this.database
+          .select({
+            id: users.id,
+            username: users.username,
+            fullName: users.fullName,
+            designation: users.designation,
+            role: roleGrants.role,
+            scopeType: roleGrants.scopeType,
+            scopeId: roleGrants.scopeId,
+            subRole: unitMemberships.subRole,
+          })
+          .from(users)
+          .innerJoin(roleGrants, eq(roleGrants.userId, users.id))
+          .leftJoin(
+            unitMemberships,
+            and(
+              eq(unitMemberships.userId, users.id),
+              isNull(unitMemberships.revokedAt),
+            ),
+          )
+          .where(
+            and(
+              sql`lower(${users.username}) = ${username}`,
+              eq(users.status, 'ACTIVE'),
+              eq(roleGrants.role, expectedRole),
+              isNull(roleGrants.revokedAt),
+              lte(roleGrants.validFrom, now),
+              or(
+                isNull(roleGrants.validUntil),
+                gte(roleGrants.validUntil, now),
+              ),
+            ),
+          )
+          .limit(1);
+        if (!record) return null;
+
+        return {
+          id: record.id,
+          username: record.username,
+          fullName: record.fullName,
+          role: record.role,
+          designation: record.designation,
+          subRole: record.subRole ?? undefined,
+          unitId:
+            record.scopeType === 'UNIT'
+              ? (record.scopeId ?? undefined)
+              : undefined,
+          jurisdictionId:
+            record.scopeType === 'JURISDICTION'
+              ? (record.scopeId ?? undefined)
+              : undefined,
+        };
+      }),
+    );
+
+    return personas.filter((persona) => persona !== null);
+  }
+
   async registerUnitLogin(input: {
     gidcUnitId: string;
     pan: string;

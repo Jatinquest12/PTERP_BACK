@@ -269,9 +269,48 @@ Demo sign-in is disabled by default. To enable it locally, set
 | System administrator | `sysadmin@admin.com` |
 | Helpdesk | `helpdesk@admin.com` |
 
-These are shared demo credentials, not real user accounts. Demo authentication,
-including the fixed OTP, is disabled when `NODE_ENV=production`; it must never be
-used for production authentication.
+These are shared demo credentials, not real user accounts. Keep them out of a
+deployment where `PTERP_DEPLOYMENT_ENV=production`.
+
+#### Client prototype on PostgreSQL
+
+The same Render service can use the PostgreSQL-backed demo accounts while retaining
+`NODE_ENV=production` (and its PostgreSQL persistence and production dependency
+checks). This is only for a dedicated staging/demo deployment whose database contains
+synthetic data and whose external actions are simulated. Configure:
+
+```text
+NODE_ENV=production
+PTERP_DEPLOYMENT_ENV=staging
+PTERP_DEMO_AUTH_ENABLED=true
+PTERP_SIMULATION_MODE=true
+```
+
+Keep the staging database separate from any real-user database. Apply migrations,
+build the backend, then run the idempotent demo seed script from the backend
+directory. It refuses to run unless the staging/simulation flags are set and the
+database has no non-demo users. Set `PTERP_DEMO_PASSWORD` only for this one command;
+the script stores a scrypt hash, not the plaintext password. It also requires
+`PTERP_PAN_ENCRYPTION_KEY` to encrypt its synthetic unit PAN.
+
+```bash
+npm run db:migrate
+npm run build
+export PTERP_DEMO_DATA_CONFIRMATION=SYNTHETIC_ONLY
+export PTERP_DEMO_PASSWORD='admin1234'
+npm run db:seed-demo-accounts
+unset PTERP_DEMO_PASSWORD
+unset PTERP_DEMO_DATA_CONFIRMATION
+```
+
+The staging OTP is the fixed prototype code `123456`; it is accepted only when demo
+auth and staging simulation are both enabled. In the Vercel project, set
+`NEXT_PUBLIC_API_URL` to the Render API origin and `NEXT_PUBLIC_SIMULATION_MODE=true`
+for the demo build. Set the Render service's `CORS_ORIGIN` to the exact Vercel origin.
+These shared accounts are public test identities with broad role permissions; do
+not use this mode with real data, real OTP delivery, or live payment/e-sign providers.
+When finished, set `PTERP_DEPLOYMENT_ENV=production`, turn off demo auth and
+simulation, and remove the seeded demo accounts/database before accepting real users.
 
 For DB-backed integration tests, configure `TEST_DATABASE_URL` to a dedicated
 PostgreSQL test database, apply migrations to it with `DATABASE_URL` set to the same

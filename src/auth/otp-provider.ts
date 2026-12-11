@@ -65,6 +65,13 @@ export class SimulatedOtpProvider implements OtpProvider {
   }
 
   private codeFor(challengeId: string): string {
+    if (
+      process.env.PTERP_DEMO_AUTH_ENABLED === 'true' &&
+      process.env.PTERP_DEPLOYMENT_ENV === 'staging'
+    ) {
+      return '123456';
+    }
+
     const key =
       process.env.PTERP_SIMULATION_SECRET ??
       process.env.PTERP_SESSION_SECRET ??

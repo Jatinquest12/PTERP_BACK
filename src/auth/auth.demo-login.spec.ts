@@ -5,6 +5,8 @@ import { AuthService } from './auth.service.js';
 
 const originalNodeEnv = process.env.NODE_ENV;
 const originalDemoAuthEnabled = process.env.PTERP_DEMO_AUTH_ENABLED;
+const originalDeploymentEnvironment = process.env.PTERP_DEPLOYMENT_ENV;
+const originalSimulationMode = process.env.PTERP_SIMULATION_MODE;
 
 const demoAccounts = [
   ['unit@admin.com', 'UNIT'],
@@ -35,11 +37,24 @@ afterEach(() => {
   } else {
     process.env.PTERP_DEMO_AUTH_ENABLED = originalDemoAuthEnabled;
   }
+
+  if (originalDeploymentEnvironment === undefined) {
+    delete process.env.PTERP_DEPLOYMENT_ENV;
+  } else {
+    process.env.PTERP_DEPLOYMENT_ENV = originalDeploymentEnvironment;
+  }
+
+  if (originalSimulationMode === undefined) {
+    delete process.env.PTERP_SIMULATION_MODE;
+  } else {
+    process.env.PTERP_SIMULATION_MODE = originalSimulationMode;
+  }
 });
 
 describe('AuthService demo logins', () => {
   it('authenticates each demo role with the shared demo password and OTP', async () => {
     process.env.NODE_ENV = 'test';
+    process.env.PTERP_DEPLOYMENT_ENV = 'test';
     process.env.PTERP_DEMO_AUTH_ENABLED = 'true';
 
     for (const [email, expectedRole] of demoAccounts) {
@@ -54,10 +69,11 @@ describe('AuthService demo logins', () => {
 
   it('does not expose demo accounts or accept demo credentials when disabled', async () => {
     process.env.NODE_ENV = 'test';
+    process.env.PTERP_DEPLOYMENT_ENV = 'test';
     delete process.env.PTERP_DEMO_AUTH_ENABLED;
     const authService = createAuthService();
 
-    expect(authService.listDemoPersonas()).toEqual([]);
+    await expect(authService.listDemoPersonas()).resolves.toEqual([]);
     await expect(authService.initiateLogin('unit@admin.com', 'admin1234')).rejects.toThrow(
       'Demo authentication is disabled.',
     );
@@ -65,11 +81,12 @@ describe('AuthService demo logins', () => {
 
   it('keeps demo credentials disabled in production even when explicitly enabled', async () => {
     process.env.NODE_ENV = 'test';
+    process.env.PTERP_DEPLOYMENT_ENV = 'production';
     process.env.PTERP_DEMO_AUTH_ENABLED = 'true';
     const authService = createAuthService();
     process.env.NODE_ENV = 'production';
 
-    expect(authService.listDemoPersonas()).toEqual([]);
+    await expect(authService.listDemoPersonas()).resolves.toEqual([]);
     await expect(authService.initiateLogin('unit@admin.com', 'admin1234')).rejects.toThrow(
       'Demo authentication is disabled.',
     );
