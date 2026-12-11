@@ -25,6 +25,7 @@ import {
   type WorkflowEntityType,
   type WorkflowRecord,
 } from '../database/workflow-persistence.service.js';
+import { assertProductionDependencies } from '../common/production-readiness.js';
 
 @Injectable()
 export class ComplianceService {
@@ -34,7 +35,13 @@ export class ComplianceService {
     @Optional() private readonly ledgerPersistence?: UnitLedgerPersistenceService,
     @Optional() private readonly workflowPersistence?: WorkflowPersistenceService,
     @Optional() private readonly masterPersistence?: GidcMasterPersistenceService,
-  ) {}
+  ) {
+    assertProductionDependencies('ComplianceService', {
+      ledgerPersistence,
+      workflowPersistence,
+      masterPersistence,
+    });
+  }
 
   private listWorkflow<T extends WorkflowRecord>(
     entityType: WorkflowEntityType,

@@ -1,4 +1,19 @@
-import { Body, Controller, Get, Param, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Get,
+  Param,
+  Patch,
+  Post,
+  Query,
+  Req,
+  StreamableFile,
+  UploadedFile,
+  UseGuards,
+  UseInterceptors,
+} from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import { RequirePermission, SessionAuthGuard } from '../common/auth.guard.js';
 import type { RequestWithAuth } from '../common/auth.guard.js';
 import type { HelpdeskTicket, TemplateConfig, VaultDocument, WorkflowSlaConfig } from '../common/types.js';
@@ -45,19 +60,46 @@ export class OperationsController {
 
   @UseGuards(SessionAuthGuard)
   @Post('vault')
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: { fileSize: 10 * 1024 * 1024, files: 1 },
+    }),
+  )
   uploadVault(
     @Req() req: RequestWithAuth,
+    @UploadedFile()
+    file:
+      | {
+          buffer: Buffer;
+          originalname: string;
+          mimetype: string;
+          size: number;
+        }
+      | undefined,
     @Body()
     body: {
       unitId?: string;
       category: VaultDocument['category'];
       title: string;
-      fileName: string;
-      mimeType: string;
-      sizeKb: number;
-    },
+    } | undefined,
   ) {
-    return this.opsService.uploadVaultDocument(req.auth!, body);
+    if (!file) throw new BadRequestException('A PDF file is required.');
+    return this.opsService.uploadVaultDocument(req.auth!, body, file);
+  }
+
+  @UseGuards(SessionAuthGuard)
+  @Get('vault/:id/download')
+  async downloadVault(
+    @Req() req: RequestWithAuth,
+    @Param('id') id: string,
+  ) {
+    const file = await this.opsService.downloadVaultDocument(req.auth!, id);
+    const safeFileName = file.fileName.replace(/[^A-Za-z0-9._-]/g, '_');
+    return new StreamableFile(file.stream, {
+      type: 'application/pdf',
+      disposition: `attachment; filename="${safeFileName}"`,
+      length: file.size,
+    });
   }
 
   @UseGuards(SessionAuthGuard)

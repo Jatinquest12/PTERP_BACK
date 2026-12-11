@@ -123,18 +123,20 @@ describe('EngineService (SOW 5.4 PT Calculation Engine)', () => {
     const user = storage.db.users.find(
       (candidate) => candidate.id === 'usr-assoc-1',
     )!;
-    const auth: AuthenticatedContext = {
-      user,
-      effectiveRole: user.role,
-      authorisedUnitIds: ['UNIT-SND-042'],
-      delegatedFromUserIds: [],
-    };
-
     const authorisation = storage.db.associateAuthorisations.find(
       (candidate) => candidate.associateUserId === user.id,
     )!;
     authorisation.validFrom = '2000-01-01';
     authorisation.validTo = '9999-12-31';
+    const auth: AuthenticatedContext = {
+      user,
+      effectiveRole: user.role,
+      authorisedUnitIds: ['UNIT-SND-042'],
+      authorisedUnitServices: {
+        [authorisation.unitId]: authorisation.services,
+      },
+      delegatedFromUserIds: [],
+    };
     expect(
       (
         await engine.calculateForAuthorizedUser(auth, {
@@ -147,6 +149,8 @@ describe('EngineService (SOW 5.4 PT Calculation Engine)', () => {
     authorisation.services = authorisation.services.filter(
       (service) => service !== 'RETURN_PREPARATION',
     );
+    auth.authorisedUnitServices![authorisation.unitId] =
+      authorisation.services;
     await expect(
       engine.calculateForAuthorizedUser(auth, {
         unitId: authorisation.unitId,

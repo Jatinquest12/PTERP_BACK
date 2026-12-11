@@ -13,6 +13,7 @@ import { EngineService } from '../engine/engine.service.js';
 import { EmployeePersistenceService } from '../employees/employee-persistence.service.js';
 import { RulePersistenceService } from './rule-persistence.service.js';
 import { GidcMasterPersistenceService } from '../database/gidc-master-persistence.service.js';
+import { assertProductionDependencies } from '../common/production-readiness.js';
 
 export interface ProposeRuleDto {
   version: string;
@@ -42,7 +43,13 @@ export class RulesService {
     private readonly rulePersistence?: RulePersistenceService,
     @Optional()
     private readonly masterPersistence?: GidcMasterPersistenceService,
-  ) {}
+  ) {
+    assertProductionDependencies('RulesService', {
+      rulePersistence,
+      masterPersistence,
+      employeePersistence,
+    });
+  }
 
   async listRules(): Promise<RuleVersion[]> {
     if (this.rulePersistence) return this.rulePersistence.list();

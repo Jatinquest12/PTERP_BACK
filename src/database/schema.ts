@@ -223,6 +223,7 @@ export const associateAuthorisations = pgTable(
       onDelete: 'restrict',
     }),
     approvedAt: timestamp('approved_at', { withTimezone: true }),
+    eSignRef: text('esign_ref'),
     revokedByUserId: uuid('revoked_by_user_id').references(() => users.id, {
       onDelete: 'restrict',
     }),
@@ -626,6 +627,7 @@ export const certificates = pgTable(
     issuedAt: timestamp('issued_at', { withTimezone: true }).notNull(),
     validUntil: timestamp('valid_until', { withTimezone: true }),
     status: text('status').notNull(),
+    simulationStatus: text('simulation_status'),
     qrToken: text('qr_token').notNull(),
     payloadSummary: text('payload_summary').notNull(),
   },

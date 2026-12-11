@@ -18,6 +18,7 @@ import type {
 import { RegistrationPersistenceService } from './registration-persistence.service.js';
 import { GidcMasterPersistenceService } from '../database/gidc-master-persistence.service.js';
 import { WorkflowPersistenceService } from '../database/workflow-persistence.service.js';
+import { assertProductionDependencies } from '../common/production-readiness.js';
 
 @Injectable()
 export class RegistrationsService {
@@ -27,7 +28,13 @@ export class RegistrationsService {
     private readonly persistence: RegistrationPersistenceService,
     private readonly masterPersistence?: GidcMasterPersistenceService,
     @Optional() private readonly workflowPersistence?: WorkflowPersistenceService,
-  ) {}
+  ) {
+    assertProductionDependencies('RegistrationsService', {
+      persistence,
+      masterPersistence,
+      workflowPersistence,
+    });
+  }
 
   async listApplications(auth: AuthenticatedContext): Promise<RegistrationApplication[]> {
     let unitIds: string[] | undefined;
@@ -72,7 +79,7 @@ export class RegistrationsService {
       throw new NotFoundException(`No valid certificate, acknowledgement, or receipt found for ${code}`);
     }
     return {
-      verified: cert.status === 'VALID',
+      verified: cert.status === 'VALID' && cert.simulationStatus !== 'SIMULATED',
       certificate: {
         ...cert,
         payloadSummary: `${cert.type} record for ${cert.unitName}`,

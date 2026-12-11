@@ -25,6 +25,8 @@ import {
 } from '../database/workflow-persistence.service.js';
 import { GidcMasterPersistenceService } from '../database/gidc-master-persistence.service.js';
 import { RegistrationPersistenceService } from '../registrations/registration-persistence.service.js';
+import { assertProductionDependencies } from '../common/production-readiness.js';
+import { requireSimulationEnabled } from '../common/runtime-config.js';
 import type { CertificateRecord } from '../common/types.js';
 
 @Injectable()
@@ -43,7 +45,15 @@ export class ReturnsService {
     private readonly masterPersistence?: GidcMasterPersistenceService,
     @Optional()
     private readonly registrationPersistence?: RegistrationPersistenceService,
-  ) {}
+  ) {
+    assertProductionDependencies('ReturnsService', {
+      employeePersistence,
+      ledgerPersistence,
+      workflowPersistence,
+      masterPersistence,
+      registrationPersistence,
+    });
+  }
 
   private listWorkflow<T extends WorkflowRecord>(
     entityType: 'PT_RETURN' | 'DEFAULTER',
@@ -423,6 +433,15 @@ export class ReturnsService {
     } else {
       this.storage.save();
     }
+    await this.audit.log({
+      actorId: auth.user.id,
+      actorName: auth.user.fullName,
+      actorRole: auth.user.role,
+      action: 'RETURN_SUBMITTED_FOR_SIGNATORY',
+      entityType: 'PtReturn',
+      entityId: ret.id,
+      summary: `Submitted ${ret.returnType} return for ${ret.unitId} (${ret.period}) to the authorised signatory`,
+    });
     return ret;
   }
 
@@ -435,6 +454,7 @@ export class ReturnsService {
     id: string,
     body: { eSignMethod: 'AADHAAR_ESIGN' | 'DSC'; eSignOtpOrPin: string },
   ) {
+    requireSimulationEnabled('e-sign');
     const ret = await this.findWorkflow(
       'PT_RETURN',
       id,
@@ -523,7 +543,8 @@ export class ReturnsService {
     ret.acknowledgementNo = ackNo;
     ret.signedBy = auth.user.id;
     ret.signedAt = signedAt;
-    ret.eSignRef = `${body.eSignMethod}-${Date.now()}`;
+    ret.eSignRef = `SIMULATED-${body.eSignMethod}-${randomUUID()}`;
+    ret.simulationStatus = 'SIMULATED';
     ret.qrToken = qrToken;
     ret.periodLocked = true;
 
@@ -593,8 +614,9 @@ export class ReturnsService {
       applicationOrRefNo: ret.id,
       issuedAt: signedAt,
       status: 'VALID' as const,
+      simulationStatus: 'SIMULATED',
       qrToken,
-      payloadSummary: `${ret.returnType} Return ${ret.period} | Payable ₹${challanTaxDue} | e-Signed by ${auth.user.fullName}`,
+      payloadSummary: `SIMULATED — NOT A LEGAL SIGNATURE | ${ret.returnType} Return ${ret.period} | Payable ₹${challanTaxDue} | Signed by ${auth.user.fullName}`,
     };
     if (this.workflowPersistence) {
       if (this.registrationPersistence) {

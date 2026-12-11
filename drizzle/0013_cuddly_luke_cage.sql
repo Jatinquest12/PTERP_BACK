@@ -1,0 +1,1 @@
+ALTER TABLE "associate_authorisations" ADD COLUMN "esign_ref" text;

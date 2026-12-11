@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { StorageService } from './storage.service.js';
 import type { AuditLogEntry, StakeholderRole } from './types.js';
 import { AuditPersistenceService } from '../database/audit-persistence.service.js';
+import { assertProductionDependencies } from './production-readiness.js';
 
 export interface LogAuditInput {
   actorId: string;
@@ -20,7 +21,9 @@ export class AuditService {
   constructor(
     private readonly storage: StorageService,
     @Optional() private readonly persistence?: AuditPersistenceService,
-  ) {}
+  ) {
+    assertProductionDependencies('AuditService', { persistence });
+  }
 
   private computeHash(
     seq: number,

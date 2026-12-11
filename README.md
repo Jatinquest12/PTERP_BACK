@@ -91,11 +91,10 @@ Imported user accounts remain invited and passwordless until a trusted account
 provisioning/password-reset process writes an encoded scrypt hash and activates the
 account. The importer is not automatically run by the application or migration.
 
-Authentication, employee/payroll, registration/certificate, and PT rule-version
-persistence are PostgreSQL-backed slices. GIDC estate, jurisdiction, and unit master
-records, the audit hash chain, and unit credit-ledger entries are also persisted in
-PostgreSQL. Other business services still use the legacy JSON repository, so production
-application startup remains blocked rather than silently using JSON.
+Authentication, employee/payroll, registration/certificate, PT rule-version, GIDC
+master, audit, unit-ledger, and business workflow records are persisted in PostgreSQL.
+Production services require these persistence providers and do not fall back to JSON.
+`StorageService` remains for local development and tests.
 
 ### Account provisioning and activation
 
@@ -113,6 +112,16 @@ special characters. Do not send setup tokens in chat, logs, tickets, or URLs. A
 production account workflow still needs a secure verified delivery process and
 operator controls before use with real accounts.
 
+To establish the first global administrator after migrations and any legacy imports,
+run `npm run db:bootstrap-admin` with `DATABASE_URL` and temporary
+`PTERP_BOOTSTRAP_ADMIN_USERNAME`, `PTERP_BOOTSTRAP_ADMIN_PASSWORD`,
+`PTERP_BOOTSTRAP_ADMIN_FULL_NAME`, `PTERP_BOOTSTRAP_ADMIN_EMAIL`, and
+`PTERP_BOOTSTRAP_ADMIN_MOBILE` settings. It activates a matching imported invited
+System Admin only when the email and active global role grant match, or creates a new
+administrator when that username does not exist. It refuses to run if an active global
+administrator already exists. Supply these settings securely for the one-time command
+and remove them immediately afterward.
+
 ### Employee and payroll PostgreSQL slice
 
 Employee master and monthly payroll are stored in the relational `employee_records`,
@@ -127,10 +136,8 @@ from `data/pterp-db.json` in one PostgreSQL transaction, reports counts only, an
 imports user passwords. Do not delete the source JSON or change the encryption key
 until the migrated data has been verified and backed up.
 
-This is not a full runtime cutover: selected registration and employee workflows and
-other business records still depend on the legacy JSON repository. Production startup
-must remain blocked until every business service is migrated and database-backed
-workflow tests pass.
+The importer remains an optional one-time backfill for deployments with legacy JSON
+data; it is not used by production request handling.
 
 ### Registration and certificate PostgreSQL slice
 
@@ -142,9 +149,8 @@ PAN duplicate checks use a keyed HMAC fingerprint. Apply migrations first, then 
 summaries, and never modifies or deletes the JSON source. Keep the existing encryption
 key available for reads and securely back it up.
 
-This slice does not complete the registration workflow cutover: some registration
-dependencies and unit mutations are still in progress. Keep the production startup
-guard in place until those dependencies are migrated and tested.
+Registration applications and certificates use PostgreSQL at runtime. The importer
+remains available to preserve existing JSON-backed records.
 
 ### Versioned PT rule workflow
 
@@ -201,13 +207,15 @@ Apply migrations, then run `npm run db:migrate:workflows` to perform the transac
 idempotent backfill from `data/pterp-db.json`. It preserves the JSON source and reports
 only inserted record counts. Backfill does not merge later edits from JSON into an
 already-imported record. Verify row counts and workflow behavior before archiving that
-source. Document records currently describe metadata only; binary file storage,
-malware scanning, and download authorization are separate deployment requirements.
+source. Document metadata is stored in PostgreSQL; PDF bytes are stored on the
+configured private volume, scanned through ClamAV in production, and served through
+unit/jurisdiction-authorized download endpoints.
 
-This still does not remove all `StorageService` dependencies or the production startup
-guard. The workflow envelope is intentionally transitional: its payloads are JSONB
-rather than fully normalized child tables, and multi-record business transitions are
-not yet uniformly atomic. Dedicated database integration tests require a separate
+`StorageService` remains wired for local development and tests; production services
+require their PostgreSQL providers and do not fall back to it. The workflow envelope is
+intentionally transitional: its payloads are JSONB rather than fully normalized child
+tables, and multi-record business transitions are not yet uniformly atomic. Dedicated
+database integration tests require a separate
 `TEST_DATABASE_URL`; do not point them at a production database. OTP delivery,
 payments, e-sign, and treasury reconciliation remain unconfigured external integrations.
 
@@ -231,9 +239,17 @@ pg_dump --format=custom --no-owner --file=pterp-backup.dump "$env:DATABASE_URL"
 pg_restore --list pterp-backup.dump
 ```
 
-The current deployment is **not production-ready**: most business domains still use
-JSON, and OTP, payment, e-sign, and treasury integrations are intentionally outside
-this implementation scope.
+Production request handling is PostgreSQL-backed, but real external integrations and
+operational controls remain deployment prerequisites. OTP has no real provider adapter;
+production login fails closed until one is supplied. Payment and e-sign simulations are
+restricted to test/development or explicitly enabled staging and are never enabled in
+production. Real payment, e-sign, and treasury reconciliation are not implemented.
+The document vault accepts validated PDF uploads up to 10 MB, scans them through the
+configured ClamAV daemon, stores bytes on the configured private durable volume, and
+authorizes downloads by unit/jurisdiction scope. Production uploads fail closed when
+ClamAV is unconfigured or unavailable. Follow the root README deployment guide and
+verify backups, restores, monitoring, retention, and account provisioning before using
+real data.
 
 ### Local demo logins
 

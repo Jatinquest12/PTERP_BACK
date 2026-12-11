@@ -23,6 +23,8 @@ import {
 } from '../database/workflow-persistence.service.js';
 import { GidcMasterPersistenceService } from '../database/gidc-master-persistence.service.js';
 import { RegistrationPersistenceService } from '../registrations/registration-persistence.service.js';
+import { assertProductionDependencies } from '../common/production-readiness.js';
+import { requireSimulationEnabled } from '../common/runtime-config.js';
 
 @Injectable()
 export class PaymentsService {
@@ -32,7 +34,13 @@ export class PaymentsService {
     @Optional() private readonly workflowPersistence?: WorkflowPersistenceService,
     @Optional() private readonly masterPersistence?: GidcMasterPersistenceService,
     @Optional() private readonly registrationPersistence?: RegistrationPersistenceService,
-  ) {}
+  ) {
+    assertProductionDependencies('PaymentsService', {
+      workflowPersistence,
+      masterPersistence,
+      registrationPersistence,
+    });
+  }
 
   private listWorkflow<T extends WorkflowRecord>(
     entityType: WorkflowEntityType,
@@ -184,6 +192,7 @@ export class PaymentsService {
       simulateOutcome?: 'SUCCESS' | 'PENDING' | 'FAILED';
     },
   ) {
+    requireSimulationEnabled('Payment');
     const challan = await this.findWorkflow(
       'CHALLAN',
       id,
@@ -203,9 +212,10 @@ export class PaymentsService {
     }
 
     const outcome = body.simulateOutcome ?? 'SUCCESS';
-    const gatewayRef = `GRAS-GJ-${Math.floor(10000000 + Math.random() * 89999999)}`;
+    const gatewayRef = `SIM-PAY-${randomUUID()}`;
     challan.paymentMode = body.paymentMode;
     challan.gatewayRef = gatewayRef;
+    challan.simulationStatus = 'SIMULATED';
 
     if (outcome === 'FAILED') {
       challan.status = 'FAILED';
@@ -217,7 +227,7 @@ export class PaymentsService {
         amount: challan.totalAmount,
         gatewayRef,
         reason: 'Gateway payment failed / timed out during debit confirmation',
-        source: 'GATEWAY_CALLBACK',
+        source: 'SIMULATED_GATEWAY',
         status: 'OPEN',
         assignedToRole: 'ACCOUNTS_OFFICER',
         createdAt: new Date().toISOString(),
@@ -231,7 +241,7 @@ export class PaymentsService {
         this.storage.db.paymentExceptions.unshift(exception);
         this.storage.save();
       }
-      return { challan, status: 'FAILED', message: 'Payment failed and logged for retry / accounts check' };
+      return { challan, status: 'FAILED', simulated: true, message: 'Simulated payment failure; no funds were moved.' };
     }
 
     if (outcome === 'PENDING') {
@@ -244,7 +254,7 @@ export class PaymentsService {
         amount: challan.totalAmount,
         gatewayRef,
         reason: 'Bank scroll pending CIN confirmation',
-        source: 'GRAS_FEED',
+        source: 'SIMULATED_TREASURY',
         status: 'OPEN',
         assignedToRole: 'ACCOUNTS_OFFICER',
         createdAt: new Date().toISOString(),
@@ -258,10 +268,10 @@ export class PaymentsService {
         this.storage.db.paymentExceptions.unshift(exception);
         this.storage.save();
       }
-      return { challan, status: 'PENDING_BANK', message: 'Awaiting bank treasury scroll confirmation' };
+      return { challan, status: 'PENDING_BANK', simulated: true, message: 'Simulated pending payment; no funds were moved.' };
     }
 
-    return this.markChallanPaid(challan, auth, gatewayRef);
+    return { ...(await this.markChallanPaid(challan, auth, gatewayRef)), simulated: true };
   }
 
   private async markChallanPaid(challan: ChallanRecord, auth: AuthenticatedContext, gatewayRef: string) {
@@ -329,6 +339,7 @@ export class PaymentsService {
       applicationOrRefNo: challan.challanNo,
       issuedAt: paidAt,
       status: 'VALID',
+      simulationStatus: 'SIMULATED',
       qrToken,
       payloadSummary: `PT Payment Receipt | ₹${challan.totalAmount} | Ref ${gatewayRef}`,
     };

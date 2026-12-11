@@ -11,16 +11,16 @@ export class StorageService {
   private readonly dbFilePath: string;
 
   constructor() {
-    if (process.env.NODE_ENV === 'production') {
-      throw new Error(
-        'The application still uses JSON storage for business data and cannot run in production.',
-      );
-    }
-
+    const isProduction = process.env.NODE_ENV === 'production';
     const isTest = process.env.NODE_ENV === 'test' || Boolean(process.env.VITEST);
-    this.persistToDisk = !isTest;
+    this.persistToDisk = !isTest && !isProduction;
     const dataDir = join(process.cwd(), 'data');
     this.dbFilePath = join(dataDir, 'pterp-db.json');
+
+    if (isProduction) {
+      this.state = createEmptyDatabaseState();
+      return;
+    }
 
     if (this.persistToDisk && existsSync(this.dbFilePath)) {
       try {
@@ -46,6 +46,11 @@ export class StorageService {
   }
 
   save(): void {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error(
+        'Production business data must be persisted through PostgreSQL.',
+      );
+    }
     if (!this.persistToDisk) return;
     const dataDir = join(process.cwd(), 'data');
     if (!existsSync(dataDir)) {
@@ -55,8 +60,43 @@ export class StorageService {
   }
 
   resetToSeed(): DatabaseState {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error('Seed data cannot be written in production.');
+    }
     this.state = createInitialSeedState();
     this.save();
     return this.state;
   }
+}
+
+function createEmptyDatabaseState(): DatabaseState {
+  return {
+    users: [],
+    associateAuthorisations: [],
+    officerDelegations: [],
+    loginActivities: [],
+    estates: [],
+    jurisdictions: [],
+    units: [],
+    unitLedgers: [],
+    ruleVersions: [],
+    registrations: [],
+    certificates: [],
+    employees: [],
+    monthlyPays: [],
+    returns: [],
+    challans: [],
+    paymentExceptions: [],
+    demands: [],
+    scrutinyCases: [],
+    refundClaims: [],
+    appeals: [],
+    defaulters: [],
+    vaultDocuments: [],
+    notifications: [],
+    templates: [],
+    workflows: [],
+    tickets: [],
+    auditLogs: [],
+  };
 }

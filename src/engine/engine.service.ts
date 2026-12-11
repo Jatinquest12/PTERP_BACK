@@ -18,6 +18,7 @@ import { EmployeePersistenceService } from '../employees/employee-persistence.se
 import { RulePersistenceService } from '../rules/rule-persistence.service.js';
 import { GidcMasterPersistenceService } from '../database/gidc-master-persistence.service.js';
 import { UnitLedgerPersistenceService } from '../database/unit-ledger-persistence.service.js';
+import { assertProductionDependencies } from '../common/production-readiness.js';
 
 export interface EmployeeCalcInput {
   employeeId?: string;
@@ -122,7 +123,14 @@ export class EngineService {
       UnitLedgerPersistenceService,
       'getCreditBalance'
     >,
-  ) {}
+  ) {
+    assertProductionDependencies('EngineService', {
+      employeePersistence,
+      rulePersistence,
+      masterPersistence,
+      ledgerPersistence,
+    });
+  }
 
   private parsePeriod(period: string): { year: number; month: number } {
     const match = /^(\d{4})-(\d{2})$/.exec(period);
@@ -242,16 +250,11 @@ export class EngineService {
           'unitId is required for Associate calculations',
         );
       }
-      const today = new Date().toISOString().slice(0, 10);
-      const canPrepareForUnit = this.storage.db.associateAuthorisations.some(
-        (authorisation) =>
-          authorisation.associateUserId === auth.user.id &&
-          authorisation.unitId === requestedUnitId &&
-          authorisation.status === 'ACTIVE' &&
-          authorisation.services.includes('RETURN_PREPARATION') &&
-          authorisation.validFrom <= today &&
-          authorisation.validTo >= today,
-      );
+      const canPrepareForUnit =
+        auth.authorisedUnitIds.includes(requestedUnitId) &&
+        auth.authorisedUnitServices?.[requestedUnitId]?.includes(
+          'RETURN_PREPARATION',
+        );
       if (!canPrepareForUnit) {
         throw new ForbiddenException(
           'Associate is not authorised to prepare returns for this unit',
@@ -267,25 +270,10 @@ export class EngineService {
       const unit = await this.findUnit(requestedUnitId);
       if (!unit) throw new NotFoundException('Unit not found');
 
-      const today = new Date().toISOString().slice(0, 10);
-      const delegatedJurisdictions = this.storage.db.officerDelegations
-        .filter(
-          (delegation) =>
-            delegation.toUserId === auth.user.id &&
-            delegation.role === 'PT_OFFICER' &&
-            delegation.status === 'ACTIVE' &&
-            delegation.validFrom <= today &&
-            delegation.validTo >= today,
-        )
-        .map((delegation) => delegation.jurisdictionId)
-        .filter((jurisdictionId): jurisdictionId is string =>
-          Boolean(jurisdictionId),
-        );
-
       if (
         !auth.user.jurisdictionId ||
         (unit.jurisdictionId !== auth.user.jurisdictionId &&
-          !delegatedJurisdictions.includes(unit.jurisdictionId))
+          !auth.delegatedJurisdictionIds?.includes(unit.jurisdictionId))
       ) {
         throw new ForbiddenException(
           'PT Officer may calculate only for an assigned jurisdiction',

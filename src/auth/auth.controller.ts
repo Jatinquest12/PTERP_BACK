@@ -149,8 +149,14 @@ export class AuthController {
 
   @UseGuards(SessionAuthGuard)
   @Get('delegations')
-  listDelegations() {
-    return this.authService.listDelegations();
+  listDelegations(@Req() req: RequestWithAuth) {
+    return this.authService.listDelegations(req.auth!);
+  }
+
+  @UseGuards(SessionAuthGuard)
+  @Get('delegation-candidates')
+  listDelegationCandidates(@Req() req: RequestWithAuth) {
+    return this.authService.listDelegationCandidates(req.auth!);
   }
 
   @UseGuards(SessionAuthGuard)

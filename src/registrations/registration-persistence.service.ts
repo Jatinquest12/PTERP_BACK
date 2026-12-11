@@ -190,6 +190,8 @@ export class RegistrationPersistenceService {
       issuedAt: row.issuedAt.toISOString(),
       validUntil: row.validUntil?.toISOString(),
       status: row.status as CertificateRecord['status'],
+      simulationStatus:
+        row.simulationStatus === 'SIMULATED' ? 'SIMULATED' : undefined,
       qrToken: row.qrToken,
       payloadSummary: row.payloadSummary,
     };
@@ -234,6 +236,7 @@ export class RegistrationPersistenceService {
         issuedAt: new Date(certificate.issuedAt),
         validUntil: certificate.validUntil ? new Date(certificate.validUntil) : null,
         status: certificate.status,
+        simulationStatus: certificate.simulationStatus ?? null,
         qrToken: certificate.qrToken,
         payloadSummary: certificate.payloadSummary,
       })
@@ -241,6 +244,7 @@ export class RegistrationPersistenceService {
         target: certificates.id,
         set: {
           status: certificate.status,
+          simulationStatus: certificate.simulationStatus ?? null,
           validUntil: certificate.validUntil ? new Date(certificate.validUntil) : null,
         },
       });

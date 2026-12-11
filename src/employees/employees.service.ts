@@ -15,6 +15,8 @@ import { EngineService } from '../engine/engine.service.js';
 import { EmployeePersistenceService } from './employee-persistence.service.js';
 import { WorkflowPersistenceService } from '../database/workflow-persistence.service.js';
 import { PtReturnRecord } from '../common/types.js';
+import { GidcMasterPersistenceService } from '../database/gidc-master-persistence.service.js';
+import { assertProductionDependencies } from '../common/production-readiness.js';
 
 @Injectable()
 export class EmployeesService {
@@ -24,7 +26,14 @@ export class EmployeesService {
     private readonly engine: EngineService,
     private readonly persistence: EmployeePersistenceService,
     @Optional() private readonly workflowPersistence?: WorkflowPersistenceService,
-  ) {}
+    @Optional() private readonly masterPersistence?: GidcMasterPersistenceService,
+  ) {
+    assertProductionDependencies('EmployeesService', {
+      persistence,
+      workflowPersistence,
+      masterPersistence,
+    });
+  }
 
   private assertUnitScope(auth: AuthenticatedContext, unitId: string) {
     if (auth.effectiveRole === 'UNIT' && auth.user.unitId !== unitId) {
@@ -57,7 +66,10 @@ export class EmployeesService {
     } else if (auth.effectiveRole === 'ASSOCIATE') {
       allowedUnitIds = auth.authorisedUnitIds;
     } else if (auth.effectiveRole === 'PT_OFFICER') {
-      allowedUnitIds = this.storage.db.units
+      const units = this.masterPersistence
+        ? await this.masterPersistence.listUnits()
+        : this.storage.db.units;
+      allowedUnitIds = units
         .filter((unit) => unit.jurisdictionId === auth.user.jurisdictionId)
         .map((unit) => unit.id);
     }

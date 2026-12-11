@@ -22,6 +22,7 @@ import type {
   UserAccount,
 } from '../common/types.js';
 import { AuthPersistenceService } from './auth-persistence.service.js';
+import { requireSimulationEnabled } from '../common/runtime-config.js';
 import { AUTH_OTP_PROVIDER, type OtpProvider } from './otp-provider.js';
 
 const DEMO_ACCOUNTS = {
@@ -274,6 +275,12 @@ export class AuthService {
       return {
         challengeId: persistedChallengeId,
         maskedMobile: `${identity.mobile.slice(0, 2)}XXXXXX${identity.mobile.slice(-2)}`,
+        ...(delivery.simulationCode
+          ? {
+              simulationCode: delivery.simulationCode,
+              simulated: true,
+            }
+          : {}),
       };
     } catch (error) {
       await this.authPersistence.recordLoginActivity(
@@ -339,6 +346,8 @@ export class AuthService {
       user: sanitizeUser(context.user),
       permissions: RBAC_MATRIX[context.user.role],
       authorisedUnitIds: context.authorisedUnitIds,
+      persistedSession: true,
+      unit: context.unit,
     };
   }
 
@@ -414,6 +423,7 @@ export class AuthService {
       user: sanitizeUser(user),
       permissions: RBAC_MATRIX[user.role],
       authorisedUnitIds,
+      persistedSession: false,
       unit,
     };
   }
@@ -430,6 +440,31 @@ export class AuthService {
     username: string;
     password: string;
   }) {
+    if (process.env.NODE_ENV === 'production') {
+      if (!this.authPersistence) {
+        throw new ServiceUnavailableException(
+          'PostgreSQL account registration is unavailable.',
+        );
+      }
+      const { user, unitId } =
+        await this.authPersistence.registerUnitLogin(body);
+      await this.audit.log({
+        actorId: user.id,
+        actorName: user.fullName,
+        actorRole: user.role,
+        action: 'UNIT_LOGIN_REGISTERED',
+        entityType: 'UnitMaster',
+        entityId: unitId,
+        summary: `Registered first-login account ${user.username} for unit ${unitId}`,
+        source: 'SELF_REGISTRATION',
+      });
+      return {
+        user: sanitizeUser(user),
+        unit: { id: unitId },
+        message: 'Unit login created and verified against GIDC Unit Master',
+      };
+    }
+
     const unit = this.storage.db.units.find(
       (u) =>
         u.gidcUnitId.toUpperCase() === body.gidcUnitId.trim().toUpperCase(),
@@ -491,7 +526,29 @@ export class AuthService {
   /**
    * UA-02: Unit sub-users (payroll, accounts, signatory)
    */
-  listUsersForActor(auth: AuthenticatedContext) {
+  async listUsersForActor(auth: AuthenticatedContext) {
+    if (process.env.NODE_ENV === 'production') {
+      if (!this.authPersistence) {
+        throw new ServiceUnavailableException(
+          'PostgreSQL account directory is unavailable.',
+        );
+      }
+      const users = await this.authPersistence.listUsers(
+        auth.user.role === 'UNIT' ? auth.user.unitId : undefined,
+      );
+      if (auth.user.role === 'UNIT') return users.map(sanitizeUser);
+      if (
+        [
+          'SYSTEM_ADMIN',
+          'LEADERSHIP_AUDITOR',
+          'HELPDESK',
+          'GIDC_ADMIN_OFFICER',
+        ].includes(auth.user.role)
+      ) {
+        return users.map(sanitizeUser);
+      }
+      return [sanitizeUser(auth.user)];
+    }
     if (auth.user.role === 'UNIT') {
       return this.storage.db.users
         .filter((u) => u.unitId === auth.user.unitId)
@@ -526,6 +583,29 @@ export class AuthService {
         'Only a Unit administrator/signatory can create unit sub-users',
       );
     }
+    if (process.env.NODE_ENV === 'production') {
+      if (!this.authPersistence) {
+        throw new ServiceUnavailableException(
+          'PostgreSQL account provisioning is unavailable.',
+        );
+      }
+      const created = await this.authPersistence.createSubUser(auth.user, body);
+      await this.audit.log({
+        actorId: auth.user.id,
+        actorName: auth.user.fullName,
+        actorRole: auth.user.role,
+        action: 'SUB_USER_CREATED',
+        entityType: 'UserAccount',
+        entityId: created.user.id,
+        summary: `Created invited sub-user ${created.user.username} (${created.user.subRole}) for unit ${auth.user.unitId}`,
+      });
+      return {
+        ...sanitizeUser(created.user),
+        credentialSetupToken: created.credentialSetupToken,
+        credentialSetupExpiresAt: created.expiresAt.toISOString(),
+      };
+    }
+
     if (
       this.storage.db.users.some((u) => u.username === body.username.trim())
     ) {
@@ -567,7 +647,22 @@ export class AuthService {
   /**
    * UA-03: Associate Authorisation lifecycle
    */
-  listAssociateAuthorisations(auth: AuthenticatedContext) {
+  async listAssociateAuthorisations(auth: AuthenticatedContext) {
+    if (process.env.NODE_ENV === 'production') {
+      if (!this.authPersistence) {
+        throw new ServiceUnavailableException(
+          'PostgreSQL authorisation records are unavailable.',
+        );
+      }
+      return this.authPersistence.listAssociateAuthorisations({
+        ...(auth.user.role === 'UNIT'
+          ? { unitMasterId: auth.user.unitId }
+          : {}),
+        ...(auth.user.role === 'ASSOCIATE'
+          ? { associateUserId: auth.user.id }
+          : {}),
+      });
+    }
     if (auth.user.role === 'UNIT') {
       return this.storage.db.associateAuthorisations.filter(
         (a) => a.unitId === auth.user.unitId,
@@ -594,6 +689,27 @@ export class AuthService {
       throw new ForbiddenException(
         'Only an Associate can request authorisation from a unit',
       );
+    }
+    if (process.env.NODE_ENV === 'production') {
+      if (!this.authPersistence) {
+        throw new ServiceUnavailableException(
+          'PostgreSQL authorisation records are unavailable.',
+        );
+      }
+      const record = await this.authPersistence.requestAssociateAuthorisation(
+        auth.user,
+        body,
+      );
+      await this.audit.log({
+        actorId: auth.user.id,
+        actorName: auth.user.fullName,
+        actorRole: auth.user.role,
+        action: 'ASSOCIATE_AUTH_REQUESTED',
+        entityType: 'AssociateAuthorisation',
+        entityId: record.id,
+        summary: `Requested authorisation for ${record.unitId} (${body.services.join(', ')})`,
+      });
+      return record;
     }
     const unit = this.storage.db.units.find(
       (u) => u.id === body.unitId || u.gidcUnitId === body.unitId,
@@ -633,6 +749,34 @@ export class AuthService {
     decision: 'APPROVE' | 'REVOKE',
     eSignRef?: string,
   ) {
+    if (decision === 'APPROVE') requireSimulationEnabled('e-sign');
+    if (process.env.NODE_ENV === 'production') {
+      if (!this.authPersistence) {
+        throw new ServiceUnavailableException(
+          'PostgreSQL authorisation records are unavailable.',
+        );
+      }
+      const record =
+        await this.authPersistence.decideAssociateAuthorisation(
+          auth.user,
+          id,
+          decision,
+        );
+      await this.audit.log({
+        actorId: auth.user.id,
+        actorName: auth.user.fullName,
+        actorRole: auth.user.role,
+        action:
+          decision === 'APPROVE'
+            ? 'ASSOCIATE_AUTH_APPROVED'
+            : 'ASSOCIATE_AUTH_REVOKED',
+        entityType: 'AssociateAuthorisation',
+        entityId: record.id,
+        summary: `${decision} associate authorisation for ${record.associateName} (${record.unitId})`,
+        source: decision === 'APPROVE' ? 'SIMULATED_ESIGN' : 'WEB_PORTAL',
+      });
+      return record;
+    }
     const record = this.storage.db.associateAuthorisations.find(
       (a) => a.id === id,
     );
@@ -676,8 +820,50 @@ export class AuthService {
   /**
    * UA-06: Officer delegation to named substitute for date range
    */
-  listDelegations() {
+  async listDelegations(auth: AuthenticatedContext) {
+    if (process.env.NODE_ENV === 'production') {
+      if (!this.authPersistence) {
+        throw new ServiceUnavailableException(
+          'PostgreSQL delegation records are unavailable.',
+        );
+      }
+      return this.authPersistence.listDelegations(auth.user);
+    }
     return this.storage.db.officerDelegations;
+  }
+
+  async listDelegationCandidates(auth: AuthenticatedContext) {
+    const allowedOfficerRoles: StakeholderRole[] = [
+      'PT_OFFICER',
+      'APPELLATE_AUTHORITY',
+      'GIDC_ADMIN_OFFICER',
+      'ACCOUNTS_OFFICER',
+    ];
+    if (
+      !allowedOfficerRoles.includes(auth.user.role) ||
+      !auth.user.jurisdictionId
+    ) {
+      throw new ForbiddenException(
+        'Delegation candidates are available to jurisdiction-scoped officers only',
+      );
+    }
+    if (process.env.NODE_ENV === 'production') {
+      if (!this.authPersistence) {
+        throw new ServiceUnavailableException(
+          'PostgreSQL delegation candidates are unavailable.',
+        );
+      }
+      return this.authPersistence.listDelegationCandidates(auth.user);
+    }
+    return this.storage.db.users
+      .filter(
+        (user) =>
+          user.active &&
+          user.id !== auth.user.id &&
+          user.role === auth.user.role &&
+          user.jurisdictionId === auth.user.jurisdictionId,
+      )
+      .map(({ id, fullName, designation }) => ({ id, fullName, designation }));
   }
 
   async createDelegation(
@@ -700,6 +886,27 @@ export class AuthService {
       throw new ForbiddenException(
         'Only officers/admins can delegate authority',
       );
+    }
+    if (process.env.NODE_ENV === 'production') {
+      if (!this.authPersistence) {
+        throw new ServiceUnavailableException(
+          'PostgreSQL delegation records are unavailable.',
+        );
+      }
+      const delegation = await this.authPersistence.createDelegation(
+        auth.user,
+        body,
+      );
+      await this.audit.log({
+        actorId: auth.user.id,
+        actorName: auth.user.fullName,
+        actorRole: auth.user.role,
+        action: 'OFFICER_DELEGATION_CREATED',
+        entityType: 'OfficerDelegation',
+        entityId: delegation.id,
+        summary: `Delegated ${auth.user.role} authority to ${delegation.toUserName} (${delegation.validFrom} to ${delegation.validTo})`,
+      });
+      return delegation;
     }
     const target = this.storage.db.users.find(
       (u) => u.id === body.toUserId && u.active,
@@ -741,7 +948,21 @@ export class AuthService {
   /**
    * UA-07 & UA-08: Login history & controlled access recovery
    */
-  listLoginHistory(auth: AuthenticatedContext) {
+  async listLoginHistory(auth: AuthenticatedContext) {
+    if (process.env.NODE_ENV === 'production') {
+      if (!this.authPersistence) {
+        throw new ServiceUnavailableException(
+          'PostgreSQL login history is unavailable.',
+        );
+      }
+      const all =
+        ['SYSTEM_ADMIN', 'LEADERSHIP_AUDITOR', 'HELPDESK'].includes(
+          auth.user.role,
+        );
+      return this.authPersistence.listLoginHistory(
+        all ? undefined : auth.user.id,
+      );
+    }
     if (
       ['SYSTEM_ADMIN', 'LEADERSHIP_AUDITOR', 'HELPDESK'].includes(
         auth.user.role,
@@ -763,6 +984,28 @@ export class AuthService {
       throw new ForbiddenException(
         'Only System Admin or Helpdesk can perform controlled access recovery',
       );
+    }
+    if (process.env.NODE_ENV === 'production') {
+      if (!this.authPersistence) {
+        throw new ServiceUnavailableException(
+          'PostgreSQL account recovery is unavailable.',
+        );
+      }
+      const recovery = await this.authPersistence.recoverAccess(
+        userId,
+        auth.user,
+        reason,
+      );
+      await this.audit.log({
+        actorId: auth.user.id,
+        actorName: auth.user.fullName,
+        actorRole: auth.user.role,
+        action: 'ACCESS_RECOVERY_EXECUTED',
+        entityType: 'UserAccount',
+        entityId: userId,
+        summary: `Controlled access recovery for ${recovery.username}: ${reason}`,
+      });
+      return recovery;
     }
     const user = this.storage.db.users.find((u) => u.id === userId);
     if (!user) {

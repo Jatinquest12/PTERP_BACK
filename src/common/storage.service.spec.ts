@@ -12,11 +12,17 @@ afterEach(() => {
 });
 
 describe('StorageService', () => {
-  it('refuses to use JSON storage in production', () => {
+  it('keeps production data in PostgreSQL instead of JSON storage', () => {
     process.env.NODE_ENV = 'production';
 
-    expect(() => new StorageService()).toThrow(
-      'The application still uses JSON storage for business data and cannot run in production.',
+    const storage = new StorageService();
+
+    expect(storage.db.users).toEqual([]);
+    expect(() => storage.save()).toThrow(
+      'Production business data must be persisted through PostgreSQL.',
+    );
+    expect(() => storage.resetToSeed()).toThrow(
+      'Seed data cannot be written in production.',
     );
   });
 });

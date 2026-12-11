@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
+import type { Readable } from 'node:stream';
 import {
   BadRequestException,
   ForbiddenException,
   Injectable,
   NotFoundException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { AuditService } from '../common/audit.service.js';
 import type { AuthenticatedContext } from '../common/auth.guard.js';
@@ -23,6 +25,42 @@ import {
   type WorkflowEntityType,
   type WorkflowRecord,
 } from '../database/workflow-persistence.service.js';
+import { assertProductionDependencies } from '../common/production-readiness.js';
+import { DocumentMalwareScannerService } from './document-malware-scanner.service.js';
+import { VaultFileStorageService } from './vault-file-storage.service.js';
+
+interface VaultUploadFile {
+  buffer: Buffer;
+  originalname: string;
+  mimetype: string;
+  size: number;
+}
+
+const MAX_VAULT_FILE_BYTES = 10 * 1024 * 1024;
+const VAULT_CATEGORIES = [
+  'REGISTRATION',
+  'RETURN',
+  'CHALLAN',
+  'NOTICE_ORDER',
+  'EXEMPTION',
+  'OTHER',
+] as const;
+const VAULT_STAFF_ROLES = [
+  'SYSTEM_ADMIN',
+  'GIDC_ADMIN_OFFICER',
+  'LEADERSHIP_AUDITOR',
+  'ACCOUNTS_OFFICER',
+  'APPELLATE_AUTHORITY',
+  'HELPDESK',
+] as const;
+
+function containsControlCharacters(value: string): boolean {
+  for (const character of value) {
+    const code = character.charCodeAt(0);
+    if (code < 32 || code === 127) return true;
+  }
+  return false;
+}
 
 @Injectable()
 export class OperationsService {
@@ -32,7 +70,17 @@ export class OperationsService {
     private readonly masterPersistence?: GidcMasterPersistenceService,
     private readonly ledgerPersistence?: UnitLedgerPersistenceService,
     private readonly workflowPersistence?: WorkflowPersistenceService,
-  ) {}
+    private readonly vaultFileStorage?: VaultFileStorageService,
+    private readonly malwareScanner?: DocumentMalwareScannerService,
+  ) {
+    assertProductionDependencies('OperationsService', {
+      masterPersistence,
+      ledgerPersistence,
+      workflowPersistence,
+      vaultFileStorage,
+      malwareScanner,
+    });
+  }
 
   private listWorkflow<T extends WorkflowRecord>(
     entityType: WorkflowEntityType,
@@ -149,11 +197,66 @@ export class OperationsService {
       docs = docs.filter((d) => d.unitId === auth.user.unitId);
     } else if (auth.effectiveRole === 'ASSOCIATE') {
       docs = docs.filter((d) => auth.authorisedUnitIds.includes(d.unitId));
+    } else if (auth.effectiveRole === 'PT_OFFICER') {
+      const units = this.masterPersistence
+        ? await this.masterPersistence.listUnits()
+        : this.storage.db.units;
+      const jurisdictions = new Set([
+        ...(auth.user.jurisdictionId ? [auth.user.jurisdictionId] : []),
+        ...(auth.delegatedJurisdictionIds ?? []),
+      ]);
+      const accessibleUnitIds = new Set(
+        units
+          .filter((unit) => jurisdictions.has(unit.jurisdictionId))
+          .map((unit) => unit.id),
+      );
+      docs = docs.filter((doc) => accessibleUnitIds.has(doc.unitId));
+    } else if (
+      !VAULT_STAFF_ROLES.some((role) => role === auth.effectiveRole)
+    ) {
+      throw new ForbiddenException('You are not authorised to access the document vault.');
     }
     if (unitIdFilter) {
       docs = docs.filter((d) => d.unitId === unitIdFilter);
     }
     return docs;
+  }
+
+  private async assertVaultUnitAccess(
+    auth: AuthenticatedContext,
+    unitId: string,
+  ): Promise<void> {
+    if (auth.effectiveRole === 'UNIT') {
+      if (auth.user.unitId !== unitId) {
+        throw new ForbiddenException('Units may access documents only for their own unit.');
+      }
+      return;
+    }
+    if (auth.effectiveRole === 'ASSOCIATE') {
+      if (!auth.authorisedUnitIds.includes(unitId)) {
+        throw new ForbiddenException('Associate is not authorised for this unit.');
+      }
+      return;
+    }
+    if (auth.effectiveRole === 'PT_OFFICER') {
+      const unit = this.masterPersistence
+        ? await this.masterPersistence.findUnit(unitId)
+        : this.storage.db.units.find((item) => item.id === unitId);
+      if (!unit) throw new NotFoundException('Unit not found.');
+      const jurisdictions = new Set([
+        ...(auth.user.jurisdictionId ? [auth.user.jurisdictionId] : []),
+        ...(auth.delegatedJurisdictionIds ?? []),
+      ]);
+      if (!jurisdictions.has(unit.jurisdictionId)) {
+        throw new ForbiddenException('PT Officer may access documents only for an assigned jurisdiction.');
+      }
+      return;
+    }
+    if (
+      !VAULT_STAFF_ROLES.some((role) => role === auth.effectiveRole)
+    ) {
+      throw new ForbiddenException('You are not authorised to access the document vault.');
+    }
   }
 
   async uploadVaultDocument(
@@ -162,19 +265,66 @@ export class OperationsService {
       unitId?: string;
       category: VaultDocument['category'];
       title: string;
-      fileName: string;
-      mimeType: string;
-      sizeKb: number;
-    },
+    } | undefined,
+    file: VaultUploadFile,
   ): Promise<VaultDocument> {
-    const unitId = body.unitId ?? auth.user.unitId;
+    if (!this.vaultFileStorage) {
+      throw new ServiceUnavailableException('Document storage is unavailable.');
+    }
+    if (!this.malwareScanner) {
+      throw new ServiceUnavailableException(
+        'Document malware scanning is unavailable.',
+      );
+    }
+    if (!body || typeof body !== 'object') {
+      throw new BadRequestException('Document details are required.');
+    }
+    const unitId = body.unitId?.trim() || auth.user.unitId;
     if (!unitId) throw new ForbiddenException('unitId is required');
+    const title = typeof body.title === 'string' ? body.title.trim() : '';
+    if (!title || title.length > 160 || containsControlCharacters(title)) {
+      throw new BadRequestException('Document title must be 1-160 printable characters.');
+    }
+    if (!VAULT_CATEGORIES.includes(body.category)) {
+      throw new BadRequestException('Document category is invalid.');
+    }
+    if (
+      !file?.buffer ||
+      file.size < 1 ||
+      file.size > MAX_VAULT_FILE_BYTES ||
+      file.buffer.length !== file.size
+    ) {
+      throw new BadRequestException('A PDF file no larger than 10 MB is required.');
+    }
+    const originalName = file.originalname
+      .split(/[\\/]/)
+      .pop()
+      ?.split('')
+      .filter((character) => !containsControlCharacters(character))
+      .join('')
+      .trim();
+    if (
+      !originalName ||
+      originalName.length > 255 ||
+      !originalName.toLowerCase().endsWith('.pdf') ||
+      file.mimetype !== 'application/pdf' ||
+      file.buffer.subarray(0, 5).toString('ascii') !== '%PDF-'
+    ) {
+      throw new BadRequestException('Only valid PDF documents are accepted.');
+    }
+    await this.assertVaultUnitAccess(auth, unitId);
+    if (this.masterPersistence) {
+      await this.masterPersistence.findUnit(unitId);
+    } else if (!this.storage.db.units.some((unit) => unit.id === unitId)) {
+      throw new NotFoundException('Unit not found.');
+    }
+    await this.malwareScanner.assertClean(file.buffer);
     const documents = await this.listWorkflow<VaultDocument>(
       'VAULT_DOCUMENT',
       this.storage.db.vaultDocuments,
     );
     const existing = documents
-      .filter((d) => d.unitId === unitId && d.title.toLowerCase() === body.title.trim().toLowerCase())
+      .filter((d) => d.unitId === unitId && d.title.toLowerCase() === title.toLowerCase())
       .sort((a, b) => b.version - a.version);
 
     const prev = existing[0];
@@ -182,20 +332,26 @@ export class OperationsService {
       id: `DOC-${randomUUID()}`,
       unitId,
       category: body.category,
-      title: body.title.trim(),
-      fileName: body.fileName.trim(),
-      mimeType: body.mimeType,
-      sizeKb: body.sizeKb,
+      title,
+      fileName: originalName,
+      mimeType: 'application/pdf',
+      sizeKb: Math.ceil(file.size / 1024),
       version: prev ? prev.version + 1 : 1,
       previousVersionId: prev?.id,
       uploadedBy: auth.user.fullName,
       uploadedAt: new Date().toISOString(),
     };
-    if (this.workflowPersistence) {
-      await this.workflowPersistence.insert('VAULT_DOCUMENT', doc);
-    } else {
-      this.storage.db.vaultDocuments.unshift(doc);
-      this.storage.save();
+    await this.vaultFileStorage.save(doc.id, file.buffer);
+    try {
+      if (this.workflowPersistence) {
+        await this.workflowPersistence.insert('VAULT_DOCUMENT', doc);
+      } else {
+        this.storage.db.vaultDocuments.unshift(doc);
+        this.storage.save();
+      }
+    } catch (error) {
+      await this.vaultFileStorage.remove(doc.id);
+      throw error;
     }
 
     await this.audit.log({
@@ -209,6 +365,34 @@ export class OperationsService {
     });
 
     return doc;
+  }
+
+  async downloadVaultDocument(
+    auth: AuthenticatedContext,
+    documentId: string,
+  ): Promise<{
+    stream: Readable;
+    fileName: string;
+    size: number;
+  }> {
+    if (!this.vaultFileStorage) {
+      throw new ServiceUnavailableException('Document storage is unavailable.');
+    }
+    const documents = await this.listVaultDocuments(auth);
+    const document = documents.find((item) => item.id === documentId);
+    if (!document) throw new NotFoundException('Vault document not found.');
+    await this.assertVaultUnitAccess(auth, document.unitId);
+    const file = await this.vaultFileStorage.open(document.id);
+    await this.audit.log({
+      actorId: auth.user.id,
+      actorName: auth.user.fullName,
+      actorRole: auth.user.role,
+      action: 'VAULT_DOCUMENT_DOWNLOADED',
+      entityType: 'VaultDocument',
+      entityId: document.id,
+      summary: `Downloaded ${document.title} v${document.version} for ${document.unitId}`,
+    });
+    return { ...file, fileName: document.fileName };
   }
 
   // --- Notifications (NT-02) ---
@@ -373,7 +557,7 @@ export class OperationsService {
       );
     }
     if (query.type === 'AUDIT') {
-      return this.storage.db.auditLogs;
+      return this.audit.list();
     }
     return returns.filter(
       (r) => unitIds.has(r.unitId) && (!query.period || r.period === query.period),

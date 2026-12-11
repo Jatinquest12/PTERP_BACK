@@ -24,6 +24,8 @@ export interface AuthenticatedContext {
   user: UserAccount;
   effectiveRole: StakeholderRole;
   authorisedUnitIds: string[];
+  authorisedUnitServices?: Record<string, string[]>;
+  delegatedJurisdictionIds?: string[];
   delegatedFromUserIds: string[];
   scopeType?: string;
   scopeId?: string | null;
@@ -135,7 +137,9 @@ export class SessionAuthGuard implements CanActivate {
           user: persisted.user,
           effectiveRole: persisted.user.role,
           authorisedUnitIds: persisted.authorisedUnitIds,
+          authorisedUnitServices: persisted.authorisedUnitServices,
           delegatedFromUserIds: persisted.delegatedFromUserIds,
+          delegatedJurisdictionIds: persisted.delegatedJurisdictionIds,
           scopeType: persisted.scopeType,
           scopeId: persisted.scopeId,
         };
@@ -163,6 +167,7 @@ export class SessionAuthGuard implements CanActivate {
 
       const today = new Date().toISOString().slice(0, 10);
       const authorisedUnitIds: string[] = [];
+      const authorisedUnitServices: Record<string, string[]> = {};
       if (user.role === 'UNIT' && user.unitId) {
         authorisedUnitIds.push(user.unitId);
       } else if (user.role === 'ASSOCIATE') {
@@ -174,11 +179,12 @@ export class SessionAuthGuard implements CanActivate {
             auth.validTo >= today
           ) {
             authorisedUnitIds.push(auth.unitId);
+            authorisedUnitServices[auth.unitId] = auth.services;
           }
         }
       }
 
-      const delegatedFromUserIds = this.storage.db.officerDelegations
+      const activeDelegations = this.storage.db.officerDelegations
         .filter(
           (d) =>
             d.toUserId === user.id &&
@@ -186,12 +192,20 @@ export class SessionAuthGuard implements CanActivate {
             d.validFrom <= today &&
             d.validTo >= today,
         )
-        .map((d) => d.fromUserId);
+        ;
+      const delegatedFromUserIds = activeDelegations.map((d) => d.fromUserId);
+      const delegatedJurisdictionIds = activeDelegations
+        .map((delegation) => delegation.jurisdictionId)
+        .filter((jurisdictionId): jurisdictionId is string =>
+          Boolean(jurisdictionId),
+        );
 
       req.auth = {
         user,
         effectiveRole: user.role,
         authorisedUnitIds,
+        authorisedUnitServices,
+        delegatedJurisdictionIds,
         delegatedFromUserIds,
       };
     }

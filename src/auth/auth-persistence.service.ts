@@ -1,13 +1,29 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
+  NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { InjectDrizzle } from '@nestjs/drizzle';
-import { and, eq, gt, gte, isNull, lte, or, sql } from 'drizzle-orm';
-import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
+import { and, asc, desc, eq, gt, gte, isNull, lte, or, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
+import {
+  createHash,
+  randomBytes,
+  randomUUID,
+  scrypt,
+  timingSafeEqual,
+} from 'node:crypto';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
-import type { StakeholderRole, UserAccount } from '../common/types.js';
+import type {
+  AssociateAuthorisation,
+  LoginActivity,
+  OfficerDelegation,
+  StakeholderRole,
+  UnitSubRole,
+  UserAccount,
+} from '../common/types.js';
 import {
   associateAuthorisations,
   authLoginActivities,
@@ -15,12 +31,16 @@ import {
   authOtpChallenges,
   authSessions,
   officerDelegations,
+  gidcJurisdictions,
+  gidcUnitMasters,
   roleGrants,
   schema,
   units,
   unitMemberships,
   users,
 } from '../database/schema.js';
+import { fingerprintPan } from '../database/pan-crypto.js';
+import { requireSimulationEnabled } from '../common/runtime-config.js';
 
 const SESSION_LIFETIME_MS = 12 * 60 * 60 * 1000;
 const MAX_FAILED_ATTEMPTS = 5;
@@ -29,6 +49,7 @@ const SCRYPT_N = 16_384;
 const SCRYPT_R = 8;
 const SCRYPT_P = 1;
 const SCRYPT_KEY_BYTES = 64;
+const delegateUser = alias(users, 'delegate');
 
 export interface AuthLoginIdentity {
   id: string;
@@ -118,7 +139,16 @@ export interface PersistedAuthContext {
   scopeType: string;
   scopeId: string | null;
   authorisedUnitIds: string[];
+  authorisedUnitServices: Record<string, string[]>;
   delegatedFromUserIds: string[];
+  delegatedJurisdictionIds: string[];
+  unit?: {
+    id: string;
+    gidcUnitId: string;
+    name: string;
+    jurisdictionId: string;
+    status: string;
+  };
 }
 
 @Injectable()
@@ -127,6 +157,823 @@ export class AuthPersistenceService {
     @InjectDrizzle()
     private readonly database: NodePgDatabase<typeof schema>,
   ) {}
+
+  async registerUnitLogin(input: {
+    gidcUnitId: string;
+    pan: string;
+    fullName: string;
+    email: string;
+    mobile: string;
+    username: string;
+    password: string;
+  }): Promise<{ user: UserAccount; unitId: string }> {
+    const normalizedUnitId = input.gidcUnitId.trim().toUpperCase();
+    const normalizedPan = input.pan.trim().toUpperCase();
+    const username = input.username.trim();
+    const email = input.email.trim().toLowerCase();
+    if (
+      !normalizedUnitId ||
+      !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(normalizedPan) ||
+      !/^[A-Z0-9._-]{3,64}$/i.test(username) ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
+      !input.fullName.trim() ||
+      !input.mobile.trim() ||
+      input.password.length < 12 ||
+      input.password.length > 128 ||
+      !/[a-z]/.test(input.password) ||
+      !/[A-Z]/.test(input.password) ||
+      !/[0-9]/.test(input.password) ||
+      !/[^A-Za-z0-9]/.test(input.password)
+    ) {
+      throw new BadRequestException('Unit registration details are invalid.');
+    }
+
+    const [master] = await this.database
+      .select({
+        id: gidcUnitMasters.id,
+        gidcUnitId: gidcUnitMasters.gidcUnitId,
+        panFingerprint: gidcUnitMasters.panFingerprint,
+        status: gidcUnitMasters.status,
+        name: gidcUnitMasters.name,
+      })
+      .from(gidcUnitMasters)
+      .where(sql`upper(${gidcUnitMasters.gidcUnitId}) = ${normalizedUnitId}`)
+      .limit(1);
+    if (
+      !master ||
+      master.status !== 'ACTIVE' ||
+      master.panFingerprint !== fingerprintPan(normalizedPan)
+    ) {
+      throw new UnauthorizedException(
+        'GIDC unit ID or PAN could not be verified against the unit master.',
+      );
+    }
+
+    const [authUnit] = await this.database
+      .select({ id: units.id, status: units.status })
+      .from(units)
+      .where(
+        sql`upper(${units.gidcUnitId}) = ${normalizedUnitId}`,
+      )
+      .limit(1);
+    if (!authUnit || authUnit.status !== 'ACTIVE') {
+      throw new UnauthorizedException(
+        'Unit authentication profile is not active.',
+      );
+    }
+
+    const userId = randomUUID();
+    const now = new Date();
+    const passwordHash = await hashPasswordScrypt(input.password);
+    try {
+      await this.database.transaction(async (tx) => {
+        await tx.insert(users).values({
+          id: userId,
+          username,
+          passwordHash,
+          fullName: input.fullName.trim(),
+          email,
+          mobile: input.mobile.trim(),
+          designation: 'Unit Authorised Signatory',
+          status: 'ACTIVE',
+          failedLoginAttempts: 0,
+          createdAt: now,
+          updatedAt: now,
+          passwordChangedAt: now,
+        });
+        await tx.insert(roleGrants).values({
+          userId,
+          role: 'UNIT',
+          scopeType: 'UNIT',
+          scopeId: authUnit.id,
+          grantedByUserId: userId,
+          grantedAt: now,
+          validFrom: now,
+        });
+        await tx.insert(unitMemberships).values({
+          userId,
+          unitId: authUnit.id,
+          subRole: 'SIGNATORY',
+          grantedByUserId: userId,
+          grantedAt: now,
+        });
+        await tx
+          .update(gidcUnitMasters)
+          .set({ verifiedFirstLogin: true, updatedAt: now })
+          .where(eq(gidcUnitMasters.id, master.id));
+      });
+    } catch (error) {
+      if (
+        typeof error === 'object' &&
+        error !== null &&
+        'code' in error &&
+        error.code === '23505'
+      ) {
+        throw new BadRequestException('Username or email is already registered.');
+      }
+      throw error;
+    }
+
+    return {
+      unitId: master.id,
+      user: {
+        id: userId,
+        username,
+        password: '',
+        fullName: input.fullName.trim(),
+        role: 'UNIT',
+        subRole: 'SIGNATORY',
+        unitId: master.id,
+        email,
+        mobile: input.mobile.trim(),
+        designation: 'Unit Authorised Signatory',
+        active: true,
+        locked: false,
+        failedAttempts: 0,
+        createdAt: now.toISOString(),
+      },
+    };
+  }
+
+  async createSubUser(
+    actor: UserAccount,
+    input: {
+      username: string;
+      fullName: string;
+      email: string;
+      mobile: string;
+      subRole: UnitSubRole;
+      designation: string;
+    },
+  ): Promise<{ user: UserAccount; credentialSetupToken: string; expiresAt: Date }> {
+    if (!actor.unitId) throw new BadRequestException('Unit association is required.');
+    const username = input.username.trim();
+    const email = input.email.trim().toLowerCase();
+    if (
+      !/^[A-Z0-9._-]{3,64}$/i.test(username) ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
+      !input.fullName.trim() ||
+      !input.mobile.trim() ||
+      !input.designation.trim()
+    ) {
+      throw new BadRequestException('Sub-user profile details are invalid.');
+    }
+
+    const [master] = await this.database
+      .select({
+        id: gidcUnitMasters.id,
+        gidcUnitId: gidcUnitMasters.gidcUnitId,
+      })
+      .from(gidcUnitMasters)
+      .where(eq(gidcUnitMasters.id, actor.unitId))
+      .limit(1);
+    if (!master) throw new NotFoundException('Unit master record not found.');
+    const [authUnit] = await this.database
+      .select({ id: units.id })
+      .from(units)
+      .where(eq(units.gidcUnitId, master.gidcUnitId))
+      .limit(1);
+    if (!authUnit) throw new NotFoundException('Unit authentication profile not found.');
+
+    const userId = randomUUID();
+    const rawToken = randomBytes(32).toString('base64url');
+    const tokenHash = createHash('sha256').update(rawToken).digest('hex');
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + 60 * 60 * 1000);
+    try {
+      await this.database.transaction(async (tx) => {
+        await tx.insert(users).values({
+          id: userId,
+          username,
+          fullName: input.fullName.trim(),
+          email,
+          mobile: input.mobile.trim(),
+          designation: input.designation.trim(),
+          status: 'INVITED',
+        });
+        await tx.insert(roleGrants).values({
+          userId,
+          role: 'UNIT',
+          scopeType: 'UNIT',
+          scopeId: authUnit.id,
+          grantedByUserId: actor.id,
+          grantedAt: now,
+          validFrom: now,
+        });
+        await tx.insert(unitMemberships).values({
+          userId,
+          unitId: authUnit.id,
+          subRole: input.subRole,
+          grantedByUserId: actor.id,
+          grantedAt: now,
+        });
+        await tx.insert(authCredentialSetupTokens).values({
+          userId,
+          tokenHash,
+          createdByUserId: actor.id,
+          expiresAt,
+        });
+      });
+    } catch (error) {
+      if (
+        typeof error === 'object' &&
+        error !== null &&
+        'code' in error &&
+        error.code === '23505'
+      ) {
+        throw new BadRequestException('Username or email is already registered.');
+      }
+      throw error;
+    }
+
+    return {
+      credentialSetupToken: rawToken,
+      expiresAt,
+      user: {
+        id: userId,
+        username,
+        password: '',
+        fullName: input.fullName.trim(),
+        role: 'UNIT',
+        subRole: input.subRole,
+        unitId: actor.unitId,
+        email,
+        mobile: input.mobile.trim(),
+        designation: input.designation.trim(),
+        active: false,
+        locked: false,
+        failedAttempts: 0,
+        createdAt: now.toISOString(),
+      },
+    };
+  }
+
+  async listUsers(unitMasterId?: string): Promise<UserAccount[]> {
+    const now = new Date();
+    const rows = await this.database
+      .select({
+        id: users.id,
+        username: users.username,
+        fullName: users.fullName,
+        email: users.email,
+        mobile: users.mobile,
+        designation: users.designation,
+        status: users.status,
+        lockedUntil: users.lockedUntil,
+        failedLoginAttempts: users.failedLoginAttempts,
+        lastLoginAt: users.lastLoginAt,
+        createdAt: users.createdAt,
+        role: roleGrants.role,
+        subRole: unitMemberships.subRole,
+        unitId: gidcUnitMasters.id,
+        jurisdictionCode: roleGrants.scopeId,
+        jurisdictionId: gidcJurisdictions.id,
+      })
+      .from(users)
+      .innerJoin(
+        roleGrants,
+        and(
+          eq(roleGrants.userId, users.id),
+          isNull(roleGrants.revokedAt),
+          lte(roleGrants.validFrom, now),
+          or(isNull(roleGrants.validUntil), gte(roleGrants.validUntil, now)),
+        ),
+      )
+      .leftJoin(
+        unitMemberships,
+        and(
+          eq(unitMemberships.userId, users.id),
+          isNull(unitMemberships.revokedAt),
+        ),
+      )
+      .leftJoin(units, eq(units.id, unitMemberships.unitId))
+      .leftJoin(
+        gidcUnitMasters,
+        eq(gidcUnitMasters.gidcUnitId, units.gidcUnitId),
+      )
+      .leftJoin(
+        gidcJurisdictions,
+        eq(gidcJurisdictions.code, roleGrants.scopeId),
+      )
+      .where(unitMasterId ? eq(gidcUnitMasters.id, unitMasterId) : undefined)
+      .orderBy(desc(users.createdAt), asc(users.username));
+
+    const unique = new Map<string, UserAccount>();
+    for (const row of rows) {
+      const key = `${row.id}:${row.role}`;
+      if (unique.has(key)) continue;
+      unique.set(key, {
+        id: row.id,
+        username: row.username,
+        password: '',
+        fullName: row.fullName,
+        role: row.role,
+        ...(row.subRole ? { subRole: row.subRole as UnitSubRole } : {}),
+        ...(row.unitId ? { unitId: row.unitId } : {}),
+        ...(row.jurisdictionId ? { jurisdictionId: row.jurisdictionId } : {}),
+        email: row.email,
+        mobile: row.mobile,
+        designation: row.designation,
+        active: row.status === 'ACTIVE',
+        locked:
+          row.status === 'LOCKED' ||
+          Boolean(row.lockedUntil && row.lockedUntil > now),
+        failedAttempts: row.failedLoginAttempts,
+        lastLoginAt: row.lastLoginAt?.toISOString(),
+        createdAt: row.createdAt.toISOString(),
+      });
+    }
+    return [...unique.values()];
+  }
+
+  async listAssociateAuthorisations(filters: {
+    unitMasterId?: string;
+    associateUserId?: string;
+  } = {}): Promise<AssociateAuthorisation[]> {
+    const rows = await this.database
+      .select({
+        id: associateAuthorisations.id,
+        unitId: gidcUnitMasters.id,
+        associateUserId: associateAuthorisations.associateUserId,
+        associateName: users.fullName,
+        services: associateAuthorisations.services,
+        validFrom: associateAuthorisations.validFrom,
+        validTo: associateAuthorisations.validUntil,
+        status: associateAuthorisations.status,
+        eSignRef: associateAuthorisations.eSignRef,
+        approvedBy: associateAuthorisations.approvedByUserId,
+        approvedAt: associateAuthorisations.approvedAt,
+        revokedAt: associateAuthorisations.revokedAt,
+        createdAt: associateAuthorisations.createdAt,
+      })
+      .from(associateAuthorisations)
+      .innerJoin(users, eq(users.id, associateAuthorisations.associateUserId))
+      .innerJoin(units, eq(units.id, associateAuthorisations.unitId))
+      .innerJoin(
+        gidcUnitMasters,
+        eq(gidcUnitMasters.gidcUnitId, units.gidcUnitId),
+      )
+      .where(
+        and(
+          filters.unitMasterId
+            ? eq(gidcUnitMasters.id, filters.unitMasterId)
+            : undefined,
+          filters.associateUserId
+            ? eq(associateAuthorisations.associateUserId, filters.associateUserId)
+            : undefined,
+        ),
+      )
+      .orderBy(desc(associateAuthorisations.createdAt));
+    const now = new Date();
+    return rows.map((row) => ({
+      id: row.id,
+      unitId: row.unitId,
+      associateUserId: row.associateUserId,
+      associateName: row.associateName,
+      services: row.services as AssociateAuthorisation['services'],
+      validFrom: row.validFrom.toISOString().slice(0, 10),
+      validTo: row.validTo.toISOString().slice(0, 10),
+      status:
+        row.status === 'ACTIVE' && row.validTo < now
+          ? 'EXPIRED'
+          : (row.status as AssociateAuthorisation['status']),
+      eSignRef: row.eSignRef ?? undefined,
+      approvedBy: row.approvedBy ?? undefined,
+      approvedAt: row.approvedAt?.toISOString(),
+      revokedAt: row.revokedAt?.toISOString(),
+      createdAt: row.createdAt.toISOString(),
+    }));
+  }
+
+  async requestAssociateAuthorisation(
+    associateUser: UserAccount,
+    input: {
+      unitId: string;
+      services: AssociateAuthorisation['services'];
+      validFrom: string;
+      validTo: string;
+    },
+  ): Promise<AssociateAuthorisation> {
+    if (
+      !Array.isArray(input.services) ||
+      input.services.length === 0 ||
+      input.services.some(
+        (service) =>
+          ![
+            'EMPLOYEE_MASTER',
+            'RETURN_PREPARATION',
+            'PAYMENT_PREP',
+            'REFUND_PREP',
+            'SCRUTINY_REPLY',
+          ].includes(service),
+      )
+    ) {
+      throw new BadRequestException('At least one valid associate service is required.');
+    }
+    const from = new Date(`${input.validFrom}T00:00:00.000Z`);
+    const to = new Date(`${input.validTo}T23:59:59.999Z`);
+    if (
+      Number.isNaN(from.getTime()) ||
+      Number.isNaN(to.getTime()) ||
+      from.toISOString().slice(0, 10) !== input.validFrom ||
+      to.toISOString().slice(0, 10) !== input.validTo ||
+      to <= from
+    ) {
+      throw new BadRequestException('Authorisation validity dates are invalid.');
+    }
+    const [master] = await this.database
+      .select({ id: gidcUnitMasters.id, gidcUnitId: gidcUnitMasters.gidcUnitId })
+      .from(gidcUnitMasters)
+      .where(
+        or(
+          eq(gidcUnitMasters.id, input.unitId),
+          sql`upper(${gidcUnitMasters.gidcUnitId}) = ${input.unitId.trim().toUpperCase()}`,
+        ),
+      )
+      .limit(1);
+    if (!master) throw new NotFoundException('Target unit not found.');
+    const [authUnit] = await this.database
+      .select({ id: units.id, status: units.status })
+      .from(units)
+      .where(eq(units.gidcUnitId, master.gidcUnitId))
+      .limit(1);
+    if (!authUnit || authUnit.status !== 'ACTIVE') {
+      throw new BadRequestException('Target unit authentication profile is inactive.');
+    }
+    const id = randomUUID();
+    const [row] = await this.database
+      .insert(associateAuthorisations)
+      .values({
+        id,
+        associateUserId: associateUser.id,
+        unitId: authUnit.id,
+        services: input.services,
+        status: 'PENDING',
+        validFrom: from,
+        validUntil: to,
+      })
+      .returning();
+    return {
+      id: row.id,
+      unitId: master.id,
+      associateUserId: associateUser.id,
+      associateName: associateUser.fullName,
+      services: row.services as AssociateAuthorisation['services'],
+      validFrom: row.validFrom.toISOString().slice(0, 10),
+      validTo: row.validUntil.toISOString().slice(0, 10),
+      status: row.status,
+      createdAt: row.createdAt.toISOString(),
+    };
+  }
+
+  async decideAssociateAuthorisation(
+    actor: UserAccount,
+    id: string,
+    decision: 'APPROVE' | 'REVOKE',
+  ): Promise<AssociateAuthorisation> {
+    const [record] = await this.database
+      .select({
+        id: associateAuthorisations.id,
+        unitId: gidcUnitMasters.id,
+        associateUserId: associateAuthorisations.associateUserId,
+        associateName: users.fullName,
+        services: associateAuthorisations.services,
+        validFrom: associateAuthorisations.validFrom,
+        validTo: associateAuthorisations.validUntil,
+        status: associateAuthorisations.status,
+        createdAt: associateAuthorisations.createdAt,
+      })
+      .from(associateAuthorisations)
+      .innerJoin(users, eq(users.id, associateAuthorisations.associateUserId))
+      .innerJoin(units, eq(units.id, associateAuthorisations.unitId))
+      .innerJoin(
+        gidcUnitMasters,
+        eq(gidcUnitMasters.gidcUnitId, units.gidcUnitId),
+      )
+      .where(eq(associateAuthorisations.id, id))
+      .limit(1);
+    if (!record) throw new NotFoundException('Authorisation record not found.');
+    if (!actor.unitId || actor.unitId !== record.unitId) {
+      throw new ForbiddenException('Only the owning unit may decide this authorisation.');
+    }
+    if (decision === 'APPROVE') requireSimulationEnabled('e-sign');
+    const now = new Date();
+    const [updated] = await this.database
+      .update(associateAuthorisations)
+      .set(
+        decision === 'APPROVE'
+          ? {
+              status: 'ACTIVE',
+              approvedByUserId: actor.id,
+              approvedAt: now,
+              eSignRef: `SIMULATED-ESIGN-${randomUUID()}`,
+            }
+          : {
+              status: 'REVOKED',
+              revokedByUserId: actor.id,
+              revokedAt: now,
+            },
+      )
+      .where(
+        and(
+          eq(associateAuthorisations.id, id),
+          decision === 'APPROVE'
+            ? eq(associateAuthorisations.status, 'PENDING')
+            : undefined,
+        ),
+      )
+      .returning();
+    if (!updated) {
+      throw new BadRequestException('Authorisation is not in a state that can be changed.');
+    }
+    return {
+      ...record,
+      services: record.services as AssociateAuthorisation['services'],
+      validFrom: record.validFrom.toISOString().slice(0, 10),
+      validTo: record.validTo.toISOString().slice(0, 10),
+      status: updated.status,
+      eSignRef: updated.eSignRef ?? undefined,
+      approvedBy: updated.approvedByUserId ?? undefined,
+      approvedAt: updated.approvedAt?.toISOString(),
+      revokedAt: updated.revokedAt?.toISOString(),
+      createdAt: record.createdAt.toISOString(),
+    };
+  }
+
+  async listDelegations(actor?: UserAccount): Promise<OfficerDelegation[]> {
+    const rows = await this.database
+      .select({
+        id: officerDelegations.id,
+        fromUserId: officerDelegations.fromUserId,
+        fromUserName: users.fullName,
+        toUserId: officerDelegations.toUserId,
+        toUserName: delegateUser.fullName,
+        role: roleGrants.role,
+        jurisdictionCode: officerDelegations.jurisdictionCode,
+        validFrom: officerDelegations.validFrom,
+        validTo: officerDelegations.validUntil,
+        reason: officerDelegations.reason,
+        endedAt: officerDelegations.endedAt,
+        createdAt: officerDelegations.createdAt,
+      })
+      .from(officerDelegations)
+      .innerJoin(users, eq(users.id, officerDelegations.fromUserId))
+      .innerJoin(delegateUser, eq(delegateUser.id, officerDelegations.toUserId))
+      .innerJoin(roleGrants, eq(roleGrants.userId, officerDelegations.fromUserId))
+      .where(
+        and(
+          actor &&
+          !['SYSTEM_ADMIN', 'LEADERSHIP_AUDITOR'].includes(actor.role)
+            ? or(
+                eq(officerDelegations.fromUserId, actor.id),
+                eq(officerDelegations.toUserId, actor.id),
+              )
+            : undefined,
+          isNull(roleGrants.revokedAt),
+        ),
+      )
+      .orderBy(desc(officerDelegations.createdAt));
+    const jurisdictions = await this.database
+      .select({ id: gidcJurisdictions.id, code: gidcJurisdictions.code })
+      .from(gidcJurisdictions);
+    const idByCode = new Map(
+      jurisdictions.map((jurisdiction) => [
+        jurisdiction.code,
+        jurisdiction.id,
+      ]),
+    );
+    return rows.map((row) => ({
+      id: row.id,
+      fromUserId: row.fromUserId,
+      fromUserName: row.fromUserName,
+      toUserId: row.toUserId,
+      toUserName: row.toUserName,
+      role: row.role,
+      jurisdictionId: idByCode.get(row.jurisdictionCode),
+      validFrom: row.validFrom.toISOString().slice(0, 10),
+      validTo: row.validTo.toISOString().slice(0, 10),
+      reason: row.reason,
+      status: row.endedAt ? 'ENDED' : 'ACTIVE',
+      createdAt: row.createdAt.toISOString(),
+    }));
+  }
+
+  async listDelegationCandidates(
+    actor: UserAccount,
+  ): Promise<Array<{ id: string; fullName: string; designation: string }>> {
+    if (!actor.jurisdictionId) {
+      throw new BadRequestException(
+        'Officer delegation requires a jurisdiction-scoped account.',
+      );
+    }
+    const [jurisdiction] = await this.database
+      .select({ code: gidcJurisdictions.code })
+      .from(gidcJurisdictions)
+      .where(eq(gidcJurisdictions.id, actor.jurisdictionId))
+      .limit(1);
+    if (!jurisdiction) throw new NotFoundException('Jurisdiction not found.');
+    const now = new Date();
+    const rows = await this.database
+      .select({
+        id: users.id,
+        fullName: users.fullName,
+        designation: users.designation,
+      })
+      .from(users)
+      .innerJoin(roleGrants, eq(roleGrants.userId, users.id))
+      .where(
+        and(
+          eq(users.status, 'ACTIVE'),
+          eq(roleGrants.role, actor.role),
+          eq(roleGrants.scopeType, 'JURISDICTION'),
+          eq(roleGrants.scopeId, jurisdiction.code),
+          isNull(roleGrants.revokedAt),
+          lte(roleGrants.validFrom, now),
+          or(isNull(roleGrants.validUntil), gte(roleGrants.validUntil, now)),
+          sql`${users.id} <> ${actor.id}`,
+        ),
+      )
+      .orderBy(asc(users.fullName));
+    return [...new Map(rows.map((row) => [row.id, row])).values()];
+  }
+
+  async createDelegation(
+    actor: UserAccount,
+    input: {
+      toUserId: string;
+      validFrom: string;
+      validTo: string;
+      reason: string;
+    },
+  ): Promise<OfficerDelegation> {
+    if (!actor.jurisdictionId) {
+      throw new BadRequestException(
+        'Officer delegation requires a jurisdiction-scoped account.',
+      );
+    }
+    const from = new Date(`${input.validFrom}T00:00:00.000Z`);
+    const to = new Date(`${input.validTo}T23:59:59.999Z`);
+    if (
+      Number.isNaN(from.getTime()) ||
+      Number.isNaN(to.getTime()) ||
+      from.toISOString().slice(0, 10) !== input.validFrom ||
+      to.toISOString().slice(0, 10) !== input.validTo ||
+      to <= from ||
+      !input.reason.trim()
+    ) {
+      throw new BadRequestException('Delegation dates and reason are required.');
+    }
+    const [jurisdiction] = await this.database
+      .select({ code: gidcJurisdictions.code })
+      .from(gidcJurisdictions)
+      .where(eq(gidcJurisdictions.id, actor.jurisdictionId))
+      .limit(1);
+    if (!jurisdiction) throw new NotFoundException('Jurisdiction not found.');
+    const now = new Date();
+    const [target] = await this.database
+      .select({
+        id: users.id,
+        fullName: users.fullName,
+      })
+      .from(users)
+      .innerJoin(roleGrants, eq(roleGrants.userId, users.id))
+      .where(
+        and(
+          eq(users.id, input.toUserId),
+          eq(users.status, 'ACTIVE'),
+          eq(roleGrants.role, actor.role),
+          eq(roleGrants.scopeType, 'JURISDICTION'),
+          eq(roleGrants.scopeId, jurisdiction.code),
+          isNull(roleGrants.revokedAt),
+          lte(roleGrants.validFrom, now),
+          or(isNull(roleGrants.validUntil), gte(roleGrants.validUntil, now)),
+        ),
+      )
+      .limit(1);
+    if (!target || target.id === actor.id) {
+      throw new BadRequestException(
+        'Delegate must be a different active officer in the same jurisdiction.',
+      );
+    }
+    const [row] = await this.database
+      .insert(officerDelegations)
+      .values({
+        fromUserId: actor.id,
+        toUserId: target.id,
+        jurisdictionCode: jurisdiction.code,
+        validFrom: from,
+        validUntil: to,
+        reason: input.reason.trim(),
+      })
+      .returning();
+    return {
+      id: row.id,
+      fromUserId: actor.id,
+      fromUserName: actor.fullName,
+      toUserId: target.id,
+      toUserName: target.fullName,
+      role: actor.role,
+      jurisdictionId: actor.jurisdictionId,
+      validFrom: row.validFrom.toISOString().slice(0, 10),
+      validTo: row.validUntil.toISOString().slice(0, 10),
+      reason: row.reason,
+      status: 'ACTIVE',
+      createdAt: row.createdAt.toISOString(),
+    };
+  }
+
+  async listLoginHistory(userId?: string): Promise<LoginActivity[]> {
+    const rows = await this.database
+      .select()
+      .from(authLoginActivities)
+      .where(userId ? eq(authLoginActivities.userId, userId) : undefined)
+      .orderBy(desc(authLoginActivities.occurredAt))
+      .limit(500);
+    return rows.map((row) => ({
+      id: row.id,
+      userId: row.userId,
+      username: row.username,
+      role: row.role,
+      action: row.action as LoginActivity['action'],
+      ipAddress: row.ipAddress,
+      timestamp: row.occurredAt.toISOString(),
+      details: row.details,
+    }));
+  }
+
+  async recoverAccess(
+    userId: string,
+    actor: UserAccount,
+    reason: string,
+  ): Promise<{
+    unlocked: true;
+    username: string;
+    credentialSetupToken: string;
+    expiresAt: Date;
+  }> {
+    const [target] = await this.database
+      .select({ id: users.id, username: users.username, status: users.status })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+    if (!target) throw new NotFoundException('User account not found.');
+    if (target.status === 'DISABLED') {
+      throw new BadRequestException('Disabled accounts cannot be recovered.');
+    }
+    const token = randomBytes(32).toString('base64url');
+    const tokenHash = createHash('sha256').update(token).digest('hex');
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + 60 * 60 * 1000);
+    await this.database.transaction(async (tx) => {
+      await tx
+        .update(users)
+        .set({
+          status: 'ACTIVE',
+          failedLoginAttempts: 0,
+          lockedUntil: null,
+          updatedAt: now,
+        })
+        .where(eq(users.id, userId));
+      await tx
+        .update(authSessions)
+        .set({ revokedAt: now })
+        .where(
+          and(
+            eq(authSessions.userId, userId),
+            isNull(authSessions.revokedAt),
+          ),
+        );
+      await tx
+        .update(authCredentialSetupTokens)
+        .set({ consumedAt: now })
+        .where(
+          and(
+            eq(authCredentialSetupTokens.userId, userId),
+            isNull(authCredentialSetupTokens.consumedAt),
+          ),
+        );
+      await tx.insert(authCredentialSetupTokens).values({
+        userId,
+        tokenHash,
+        createdByUserId: actor.id,
+        expiresAt,
+      });
+      await tx.insert(authLoginActivities).values({
+        userId,
+        username: target.username,
+        role: actor.role,
+        action: 'ACCESS_RECOVERY',
+        ipAddress: 'unknown',
+        details: `Credential setup issued by ${actor.fullName}: ${reason.slice(0, 500)}`,
+      });
+    });
+    return {
+      unlocked: true,
+      username: target.username,
+      credentialSetupToken: token,
+      expiresAt,
+    };
+  }
 
   async issueCredentialSetupToken(
     userId: string,
@@ -691,12 +1538,20 @@ export class AuthPersistenceService {
         createdAt: users.createdAt,
         roleGrantId: roleGrants.id,
         role: roleGrants.role,
+        subRole: unitMemberships.subRole,
         scopeType: roleGrants.scopeType,
         scopeId: roleGrants.scopeId,
       })
       .from(authSessions)
       .innerJoin(users, eq(users.id, authSessions.userId))
       .innerJoin(roleGrants, eq(roleGrants.id, authSessions.roleGrantId))
+      .leftJoin(
+        unitMemberships,
+        and(
+          eq(unitMemberships.userId, users.id),
+          isNull(unitMemberships.revokedAt),
+        ),
+      )
       .where(
         and(
           eq(authSessions.tokenHash, tokenHash),
@@ -728,11 +1583,24 @@ export class AuthPersistenceService {
       .where(eq(authSessions.id, record.sessionId));
 
     const unitIds: string[] = [];
+    const authorisedUnitServices: Record<string, string[]> = {};
+    let sessionUnit: PersistedAuthContext['unit'];
     if (record.role === 'UNIT' && record.scopeId) {
       const memberships = await this.database
-        .select({ unitId: unitMemberships.unitId })
+        .select({
+          authUnitId: unitMemberships.unitId,
+          unitId: gidcUnitMasters.id,
+          gidcUnitId: gidcUnitMasters.gidcUnitId,
+          name: gidcUnitMasters.name,
+          jurisdictionId: gidcUnitMasters.jurisdictionId,
+          status: gidcUnitMasters.status,
+        })
         .from(unitMemberships)
         .innerJoin(units, eq(units.id, unitMemberships.unitId))
+        .innerJoin(
+          gidcUnitMasters,
+          eq(gidcUnitMasters.gidcUnitId, units.gidcUnitId),
+        )
         .where(
           and(
             eq(unitMemberships.userId, record.userId),
@@ -746,15 +1614,32 @@ export class AuthPersistenceService {
           ),
         );
       unitIds.push(...memberships.map((membership) => membership.unitId));
-      if (!unitIds.includes(record.scopeId)) return null;
+      if (!memberships.some((membership) => membership.authUnitId === record.scopeId))
+        return null;
+      if (memberships[0]) {
+        sessionUnit = {
+          id: memberships[0].unitId,
+          gidcUnitId: memberships[0].gidcUnitId,
+          name: memberships[0].name,
+          jurisdictionId: memberships[0].jurisdictionId,
+          status: memberships[0].status,
+        };
+      }
     } else if (
       record.role === 'ASSOCIATE' &&
       ['GLOBAL', 'UNIT', 'JURISDICTION'].includes(record.scopeType)
     ) {
       const authorisations = await this.database
-        .select({ unitId: associateAuthorisations.unitId })
+        .select({
+          unitId: gidcUnitMasters.id,
+          services: associateAuthorisations.services,
+        })
         .from(associateAuthorisations)
         .innerJoin(units, eq(units.id, associateAuthorisations.unitId))
+        .innerJoin(
+          gidcUnitMasters,
+          eq(gidcUnitMasters.gidcUnitId, units.gidcUnitId),
+        )
         .where(
           and(
             eq(associateAuthorisations.associateUserId, record.userId),
@@ -770,15 +1655,20 @@ export class AuthPersistenceService {
               : undefined,
           ),
         );
-      unitIds.push(
-        ...authorisations.map((authorisation) => authorisation.unitId),
-      );
+      for (const authorisation of authorisations) {
+        unitIds.push(authorisation.unitId);
+        authorisedUnitServices[authorisation.unitId] =
+          authorisation.services as string[];
+      }
     }
 
     const delegations =
       record.scopeType === 'JURISDICTION' && record.scopeId
         ? await this.database
-            .select({ fromUserId: officerDelegations.fromUserId })
+            .select({
+              fromUserId: officerDelegations.fromUserId,
+              jurisdictionCode: officerDelegations.jurisdictionCode,
+            })
             .from(officerDelegations)
             .innerJoin(
               roleGrants,
@@ -805,6 +1695,18 @@ export class AuthPersistenceService {
               ),
             )
         : [];
+    const jurisdictionRows = await this.database
+      .select({
+        id: gidcJurisdictions.id,
+        code: gidcJurisdictions.code,
+      })
+      .from(gidcJurisdictions);
+    const jurisdictionIdByCode = new Map(
+      jurisdictionRows.map((jurisdiction) => [
+        jurisdiction.code,
+        jurisdiction.id,
+      ]),
+    );
 
     const user: UserAccount = {
       id: record.userId,
@@ -821,8 +1723,13 @@ export class AuthPersistenceService {
       lastLoginAt: record.lastLoginAt?.toISOString(),
       createdAt: record.createdAt.toISOString(),
       ...(record.role === 'UNIT' && unitIds[0] ? { unitId: unitIds[0] } : {}),
-      ...(record.scopeType === 'JURISDICTION' && record.scopeId
-        ? { jurisdictionId: record.scopeId }
+      ...(record.subRole
+        ? { subRole: record.subRole as UnitSubRole }
+        : {}),
+      ...(record.scopeType === 'JURISDICTION' &&
+      record.scopeId &&
+      jurisdictionIdByCode.has(record.scopeId)
+        ? { jurisdictionId: jurisdictionIdByCode.get(record.scopeId) }
         : {}),
     };
 
@@ -832,9 +1739,22 @@ export class AuthPersistenceService {
       scopeType: record.scopeType,
       scopeId: record.scopeId,
       authorisedUnitIds: [...new Set(unitIds)],
+      authorisedUnitServices,
       delegatedFromUserIds: [
         ...new Set(delegations.map((delegation) => delegation.fromUserId)),
       ],
+      delegatedJurisdictionIds: [
+        ...new Set(
+          delegations
+            .map((delegation) =>
+              jurisdictionIdByCode.get(delegation.jurisdictionCode),
+            )
+            .filter((jurisdictionId): jurisdictionId is string =>
+              Boolean(jurisdictionId),
+            ),
+        ),
+      ],
+      ...(sessionUnit ? { unit: sessionUnit } : {}),
     };
   }
 

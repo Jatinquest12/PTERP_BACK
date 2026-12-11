@@ -7,9 +7,11 @@ import { AuthPersistenceService } from './auth/auth-persistence.service.js';
 import { AuthService } from './auth/auth.service.js';
 import {
   AUTH_OTP_PROVIDER,
+  SimulatedOtpProvider,
   UnconfiguredOtpProvider,
   type OtpProvider,
 } from './auth/otp-provider.js';
+import { isSimulationEnabled } from './common/runtime-config.js';
 import { AuditService } from './common/audit.service.js';
 import { SessionAuthGuard } from './common/auth.guard.js';
 import { StorageService } from './common/storage.service.js';
@@ -27,6 +29,8 @@ import { EngineController } from './engine/engine.controller.js';
 import { EngineService } from './engine/engine.service.js';
 import { OperationsController } from './operations/operations.controller.js';
 import { OperationsService } from './operations/operations.service.js';
+import { DocumentMalwareScannerService } from './operations/document-malware-scanner.service.js';
+import { VaultFileStorageService } from './operations/vault-file-storage.service.js';
 import { PaymentsController } from './payments/payments.controller.js';
 import { PaymentsService } from './payments/payments.service.js';
 import { RegistrationsController } from './registrations/registrations.controller.js';
@@ -62,7 +66,10 @@ import { RulesService } from './rules/rules.service.js';
     SessionAuthGuard,
     {
       provide: AUTH_OTP_PROVIDER,
-      useClass: UnconfiguredOtpProvider,
+      useFactory: (): OtpProvider =>
+        isSimulationEnabled()
+          ? new SimulatedOtpProvider()
+          : new UnconfiguredOtpProvider(),
     },
     {
       provide: AuthService,
@@ -70,9 +77,9 @@ import { RulesService } from './rules/rules.service.js';
         if (process.env.NODE_ENV === 'production') {
           return new AuthService(
             undefined,
-            undefined,
-            dependencies[0] as AuthPersistenceService,
-            dependencies[1] as OtpProvider,
+            dependencies[0] as AuditService,
+            dependencies[1] as AuthPersistenceService,
+            dependencies[2] as OtpProvider,
           );
         }
         return new AuthService(
@@ -84,7 +91,7 @@ import { RulesService } from './rules/rules.service.js';
       },
       inject:
         process.env.NODE_ENV === 'production'
-          ? [AuthPersistenceService, AUTH_OTP_PROVIDER]
+          ? [AuditService, AuthPersistenceService, AUTH_OTP_PROVIDER]
           : [
               StorageService,
               AuditService,
@@ -108,6 +115,8 @@ import { RulesService } from './rules/rules.service.js';
     PaymentsService,
     ComplianceService,
     OperationsService,
+    DocumentMalwareScannerService,
+    VaultFileStorageService,
   ],
 })
 export class AppModule {}

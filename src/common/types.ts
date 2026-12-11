@@ -268,6 +268,7 @@ export interface CertificateRecord {
   issuedAt: string;
   validUntil?: string;
   status: 'VALID' | 'CANCELLED' | 'SURRENDERED';
+  simulationStatus?: 'SIMULATED';
   qrToken: string;
   payloadSummary: string;
 }
@@ -371,6 +372,7 @@ export interface PtReturnRecord {
   signedBy?: string;
   signedAt?: string;
   eSignRef?: string;
+  simulationStatus?: 'SIMULATED';
   qrToken?: string;
 }
 
@@ -390,6 +392,7 @@ export interface ChallanRecord {
   totalAmount: number;
   validUntil: string;
   status: 'CREATED' | 'PENDING_BANK' | 'PAID' | 'FAILED' | 'EXPIRED';
+  simulationStatus?: 'SIMULATED';
   paymentMode?: 'GRAS_TREASURY' | 'NETBANKING' | 'UPI_GATEWAY' | 'BANK_CHALLAN';
   gatewayRef?: string;
   receiptNo?: string;
@@ -410,7 +413,12 @@ export interface PaymentException {
   amount: number;
   gatewayRef: string;
   reason: string;
-  source: 'GRAS_FEED' | 'BANK_MIS' | 'GATEWAY_CALLBACK';
+  source:
+    | 'GRAS_FEED'
+    | 'BANK_MIS'
+    | 'GATEWAY_CALLBACK'
+    | 'SIMULATED_GATEWAY'
+    | 'SIMULATED_TREASURY';
   status: 'OPEN' | 'RESOLVED_MATCHED' | 'RESOLVED_REFUNDED';
   assignedToRole: 'ACCOUNTS_OFFICER';
   resolutionNote?: string;
