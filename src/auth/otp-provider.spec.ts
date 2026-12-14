@@ -7,6 +7,7 @@ const originalNodeEnvironment = process.env.NODE_ENV;
 const originalSimulationMode = process.env.PTERP_SIMULATION_MODE;
 const originalSimulationSecret = process.env.PTERP_SIMULATION_SECRET;
 const originalDemoAuthEnabled = process.env.PTERP_DEMO_AUTH_ENABLED;
+const originalDemoMode = process.env.DEMO_MODE;
 const originalYadavDemoOtp = process.env.PTERP_YADAV_DEMO_OTP;
 
 afterEach(() => {
@@ -24,6 +25,8 @@ afterEach(() => {
   if (originalDemoAuthEnabled === undefined)
     delete process.env.PTERP_DEMO_AUTH_ENABLED;
   else process.env.PTERP_DEMO_AUTH_ENABLED = originalDemoAuthEnabled;
+  if (originalDemoMode === undefined) delete process.env.DEMO_MODE;
+  else process.env.DEMO_MODE = originalDemoMode;
   if (originalYadavDemoOtp === undefined)
     delete process.env.PTERP_YADAV_DEMO_OTP;
   else process.env.PTERP_YADAV_DEMO_OTP = originalYadavDemoOtp;
@@ -157,6 +160,36 @@ describe('SimulatedOtpProvider', () => {
         userId: YADAV_DEMO_ACCOUNT_ID,
         mobile: '+15555550100',
         challengeId: 'production-yadav-challenge',
+      }),
+    ).rejects.toThrow('OTP simulation is only available');
+  });
+
+  it('uses fixed 123456 for any demo unit when DEMO_MODE=true in development, never in production', async () => {
+    process.env.PTERP_DEPLOYMENT_ENV = 'development';
+    process.env.DEMO_MODE = 'true';
+
+    const provider = new SimulatedOtpProvider();
+    const challenge = await provider.sendOtp({
+      userId: 'new-unit-user-id',
+      username: 'newunit@admin.com',
+      mobile: '0000000000',
+      challengeId: 'new-unit-challenge',
+    });
+
+    expect(challenge.simulationCode).toBe('123456');
+    await expect(
+      provider.verifyOtp({
+        providerReference: challenge.providerReference,
+        otp: '123456',
+      }),
+    ).resolves.toBe(true);
+
+    process.env.PTERP_DEPLOYMENT_ENV = 'production';
+    await expect(
+      provider.sendOtp({
+        userId: 'new-unit-user-id',
+        mobile: '0000000000',
+        challengeId: 'prod-challenge',
       }),
     ).rejects.toThrow('OTP simulation is only available');
   });

@@ -15,16 +15,19 @@ function requiredEnv(name) {
   return value;
 }
 
-const deployment = process.env.PTERP_DEPLOYMENT_ENV ?? process.env.NODE_ENV;
+const deployment = process.env.PTERP_DEPLOYMENT_ENV ?? process.env.NODE_ENV ?? 'development';
+const demoEnabled =
+  process.env.DEMO_MODE === 'true' ||
+  (process.env.PTERP_DEMO_AUTH_ENABLED === 'true' &&
+    process.env.PTERP_SIMULATION_MODE === 'true');
 if (
   deployment === 'production' ||
   (process.env.NODE_ENV === 'production' && deployment !== 'staging') ||
-  !['development', 'test', 'staging'].includes(deployment ?? '') ||
-  process.env.PTERP_DEMO_AUTH_ENABLED !== 'true' ||
-  process.env.PTERP_SIMULATION_MODE !== 'true'
+  !['development', 'test', 'staging'].includes(deployment) ||
+  !demoEnabled
 ) {
   throw new Error(
-    'Demo unit seeding requires development/test or explicitly configured staging with demo authentication and simulation enabled.',
+    'Demo unit seeding requires development/test or explicitly configured staging with DEMO_MODE=true (or PTERP_DEMO_AUTH_ENABLED=true and PTERP_SIMULATION_MODE=true).',
   );
 }
 

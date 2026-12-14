@@ -19,12 +19,20 @@ import {
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import type {
   AssociateAuthorisation,
+  DepartmentCode,
   LoginActivity,
   OfficerDelegation,
   StakeholderRole,
+  UnitMaster,
+  UnitPermission,
   UnitSubRole,
   UserAccount,
 } from '../common/types.js';
+import {
+  DEFAULT_UNIT_PERMISSIONS,
+  defaultDepartmentForSubRole,
+  resolveUnitPermissions,
+} from '../common/rbac.js';
 import {
   associateAuthorisations,
   authLoginActivities,
@@ -410,83 +418,25 @@ export class AuthPersistenceService {
           .limit(1);
 
         if (existingMaster) {
-          if (
-            existingMaster.registrationMode !== 'DEMO' ||
-            existingMaster.gidcUnitId.toUpperCase() !== code ||
-            existingMaster.name.toLowerCase() !== name.toLowerCase()
-          ) {
-            throw new ConflictException(
-              'Unit name or code is already registered.',
-            );
-          }
-          const [existingAuthUnit] = await tx
-            .select({ id: units.id })
-            .from(units)
-            .where(sql`upper(${units.gidcUnitId}) = ${code}`)
-            .limit(1);
-          const [existingUser] = await tx
-            .select()
-            .from(users)
-            .where(sql`lower(${users.email}) = ${email}`)
-            .limit(1);
-          if (!existingAuthUnit || !existingUser) {
-            throw new ConflictException(
-              'The existing demo unit is incomplete and requires administrator repair.',
-            );
-          }
-          const [grant] = await tx
-            .select({ id: roleGrants.id })
-            .from(roleGrants)
-            .where(
-              and(
-                eq(roleGrants.userId, existingUser.id),
-                eq(roleGrants.role, 'UNIT'),
-                eq(roleGrants.scopeType, 'UNIT'),
-                eq(roleGrants.scopeId, existingAuthUnit.id),
-              ),
-            )
-            .limit(1);
-          const [membership] = await tx
-            .select({ id: unitMemberships.id })
-            .from(unitMemberships)
-            .where(
-              and(
-                eq(unitMemberships.userId, existingUser.id),
-                eq(unitMemberships.unitId, existingAuthUnit.id),
-                isNull(unitMemberships.revokedAt),
-              ),
-            )
-            .limit(1);
-          if (
-            !grant ||
-            !membership ||
-            existingUser.status !== 'ACTIVE' ||
-            !existingUser.passwordHash
-          ) {
-            throw new ConflictException(
-              'The existing demo unit account is incomplete and requires administrator repair.',
-            );
-          }
-          return {
-            unitId: existingMaster.id,
-            created: false,
-            user: {
-              id: existingUser.id,
-              username: existingUser.username,
-              password: '',
-              fullName: existingUser.fullName,
-              role: 'UNIT',
-              subRole: 'SIGNATORY',
-              unitId: existingMaster.id,
-              email: existingUser.email,
-              mobile: existingUser.mobile,
-              designation: existingUser.designation,
-              active: true,
-              locked: false,
-              failedAttempts: existingUser.failedLoginAttempts,
-              createdAt: existingUser.createdAt.toISOString(),
-            },
-          };
+          throw new ConflictException(
+            'Unit name, code, or email is already registered.',
+          );
+        }
+
+        const [existingUnit] = await tx
+          .select({ id: units.id })
+          .from(units)
+          .where(
+            or(
+              sql`lower(${units.gidcUnitId}) = ${code.toLowerCase()}`,
+              sql`lower(${units.legalName}) = ${name.toLowerCase()}`,
+            ),
+          )
+          .limit(1);
+        if (existingUnit) {
+          throw new ConflictException(
+            'Unit name, code, or email is already registered.',
+          );
         }
 
         const [existingEmail] = await tx
@@ -495,7 +445,9 @@ export class AuthPersistenceService {
           .where(sql`lower(${users.email}) = ${email}`)
           .limit(1);
         if (existingEmail) {
-          throw new ConflictException('Email is already registered.');
+          throw new ConflictException(
+            'Unit name, code, or email is already registered.',
+          );
         }
 
         const unitId = randomUUID();
@@ -610,8 +562,11 @@ export class AuthPersistenceService {
       mobile: string;
       subRole: UnitSubRole;
       designation: string;
+      department?: DepartmentCode;
+      permissions?: UnitPermission[];
+      password?: string;
     },
-  ): Promise<{ user: UserAccount; credentialSetupToken: string; expiresAt: Date }> {
+  ): Promise<{ user: UserAccount; credentialSetupToken?: string; expiresAt?: Date }> {
     if (!actor.unitId) throw new BadRequestException('Unit association is required.');
     const username = input.username.trim();
     const email = input.email.trim().toLowerCase();
@@ -623,6 +578,9 @@ export class AuthPersistenceService {
       !input.designation.trim()
     ) {
       throw new BadRequestException('Sub-user profile details are invalid.');
+    }
+    if (input.password !== undefined && input.password.trim().length > 0 && input.password.trim().length < 8) {
+      throw new BadRequestException('Initial password must be at least 8 characters.');
     }
 
     const [master] = await this.database
@@ -641,11 +599,23 @@ export class AuthPersistenceService {
       .limit(1);
     if (!authUnit) throw new NotFoundException('Unit authentication profile not found.');
 
+    const department = input.department ?? defaultDepartmentForSubRole(input.subRole);
+    const resolvedPermissions = resolveUnitPermissions({
+      role: 'UNIT',
+      subRole: input.subRole,
+      unitPermissions: input.permissions,
+    });
+    const passwordHash =
+      input.password && input.password.trim().length > 0
+        ? await hashPasswordScrypt(input.password.trim())
+        : null;
+    const isActiveImmediately = Boolean(passwordHash);
+
     const userId = randomUUID();
-    const rawToken = randomBytes(32).toString('base64url');
-    const tokenHash = createHash('sha256').update(rawToken).digest('hex');
+    const rawToken = isActiveImmediately ? undefined : randomBytes(32).toString('base64url');
+    const tokenHash = rawToken ? createHash('sha256').update(rawToken).digest('hex') : undefined;
     const now = new Date();
-    const expiresAt = new Date(now.getTime() + 60 * 60 * 1000);
+    const expiresAt = rawToken ? new Date(now.getTime() + 60 * 60 * 1000) : undefined;
     try {
       await this.database.transaction(async (tx) => {
         await tx.insert(users).values({
@@ -655,7 +625,8 @@ export class AuthPersistenceService {
           email,
           mobile: input.mobile.trim(),
           designation: input.designation.trim(),
-          status: 'INVITED',
+          passwordHash,
+          status: isActiveImmediately ? 'ACTIVE' : 'INVITED',
         });
         await tx.insert(roleGrants).values({
           userId,
@@ -670,15 +641,19 @@ export class AuthPersistenceService {
           userId,
           unitId: authUnit.id,
           subRole: input.subRole,
+          department,
+          permissions: resolvedPermissions,
           grantedByUserId: actor.id,
           grantedAt: now,
         });
-        await tx.insert(authCredentialSetupTokens).values({
-          userId,
-          tokenHash,
-          createdByUserId: actor.id,
-          expiresAt,
-        });
+        if (tokenHash && expiresAt) {
+          await tx.insert(authCredentialSetupTokens).values({
+            userId,
+            tokenHash,
+            createdByUserId: actor.id,
+            expiresAt,
+          });
+        }
       });
     } catch (error) {
       if (
@@ -693,8 +668,8 @@ export class AuthPersistenceService {
     }
 
     return {
-      credentialSetupToken: rawToken,
-      expiresAt,
+      ...(rawToken ? { credentialSetupToken: rawToken } : {}),
+      ...(expiresAt ? { expiresAt } : {}),
       user: {
         id: userId,
         username,
@@ -702,11 +677,458 @@ export class AuthPersistenceService {
         fullName: input.fullName.trim(),
         role: 'UNIT',
         subRole: input.subRole,
+        department,
+        unitPermissions: resolvedPermissions,
         unitId: actor.unitId,
         email,
         mobile: input.mobile.trim(),
         designation: input.designation.trim(),
-        active: false,
+        active: isActiveImmediately,
+        locked: false,
+        failedAttempts: 0,
+        createdAt: now.toISOString(),
+      },
+    };
+  }
+
+  private async assertUnitMemberTarget(unitMasterId: string, targetUserId: string) {
+    const [row] = await this.database
+      .select({
+        userId: users.id,
+        username: users.username,
+        fullName: users.fullName,
+        email: users.email,
+        mobile: users.mobile,
+        designation: users.designation,
+        status: users.status,
+        membershipId: unitMemberships.id,
+        authUnitId: unitMemberships.unitId,
+        subRole: unitMemberships.subRole,
+        department: unitMemberships.department,
+        permissions: unitMemberships.permissions,
+        masterUnitId: gidcUnitMasters.id,
+      })
+      .from(users)
+      .innerJoin(
+        unitMemberships,
+        and(eq(unitMemberships.userId, users.id), isNull(unitMemberships.revokedAt)),
+      )
+      .innerJoin(units, eq(units.id, unitMemberships.unitId))
+      .innerJoin(gidcUnitMasters, eq(gidcUnitMasters.gidcUnitId, units.gidcUnitId))
+      .where(and(eq(users.id, targetUserId), eq(gidcUnitMasters.id, unitMasterId)))
+      .limit(1);
+    if (!row) {
+      throw new NotFoundException('Unit user not found in your industrial unit');
+    }
+    return row;
+  }
+
+  async updateSubUser(
+    actor: UserAccount,
+    targetUserId: string,
+    input: {
+      fullName?: string;
+      email?: string;
+      mobile?: string;
+      designation?: string;
+      subRole?: UnitSubRole;
+      department?: DepartmentCode;
+      permissions?: UnitPermission[];
+    },
+  ): Promise<UserAccount> {
+    if (!actor.unitId) throw new BadRequestException('Unit association is required.');
+    const target = await this.assertUnitMemberTarget(actor.unitId, targetUserId);
+    const nextSubRole = (input.subRole ?? target.subRole) as UnitSubRole;
+    const nextDepartment =
+      input.department ??
+      (input.subRole
+        ? defaultDepartmentForSubRole(nextSubRole)
+        : ((target.department as DepartmentCode | null) ?? defaultDepartmentForSubRole(nextSubRole)));
+    const nextPermissions = resolveUnitPermissions({
+      role: 'UNIT',
+      subRole: nextSubRole,
+      unitPermissions:
+        input.permissions !== undefined
+          ? input.permissions
+          : input.subRole && input.subRole !== target.subRole
+            ? undefined
+            : ((target.permissions as UnitPermission[] | null) ?? undefined),
+    });
+    const nextEmail = input.email !== undefined ? input.email.trim().toLowerCase() : target.email;
+    const nextMobile = input.mobile !== undefined ? input.mobile.trim() : target.mobile;
+    const nextFullName = input.fullName !== undefined ? input.fullName.trim() : target.fullName;
+    const nextDesignation = input.designation !== undefined ? input.designation.trim() : target.designation;
+    if (!nextFullName || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextEmail) || !nextMobile || !nextDesignation) {
+      throw new BadRequestException('Invalid user details');
+    }
+    await this.database.transaction(async (tx) => {
+      await tx
+        .update(users)
+        .set({
+          fullName: nextFullName,
+          email: nextEmail,
+          mobile: nextMobile,
+          designation: nextDesignation,
+          updatedAt: new Date(),
+        })
+        .where(eq(users.id, targetUserId));
+      await tx
+        .update(unitMemberships)
+        .set({
+          subRole: nextSubRole,
+          department: nextDepartment,
+          permissions: nextPermissions,
+        })
+        .where(eq(unitMemberships.id, target.membershipId));
+    });
+    const updated = (await this.listUsers(actor.unitId)).find((u) => u.id === targetUserId);
+    if (!updated) throw new NotFoundException('Updated user not found');
+    return updated;
+  }
+
+  async setSubUserStatus(actor: UserAccount, targetUserId: string, active: boolean) {
+    if (!actor.unitId) throw new BadRequestException('Unit association is required.');
+    if (actor.id === targetUserId && !active) {
+      throw new BadRequestException('You cannot deactivate your own active Unit Admin account.');
+    }
+    const target = await this.assertUnitMemberTarget(actor.unitId, targetUserId);
+    await this.database.transaction(async (tx) => {
+      await tx
+        .update(users)
+        .set({
+          status: active ? 'ACTIVE' : 'DISABLED',
+          updatedAt: new Date(),
+        })
+        .where(eq(users.id, targetUserId));
+      if (!active) {
+        await tx
+          .update(authSessions)
+          .set({ revokedAt: new Date() })
+          .where(and(eq(authSessions.userId, targetUserId), isNull(authSessions.revokedAt)));
+      }
+    });
+    return { userId: targetUserId, username: target.username, active };
+  }
+
+  async resetSubUserPassword(
+    actor: UserAccount,
+    targetUserId: string,
+    newPassword?: string,
+  ) {
+    if (!actor.unitId) throw new BadRequestException('Unit association is required.');
+    const target = await this.assertUnitMemberTarget(actor.unitId, targetUserId);
+    const trimmed = newPassword?.trim();
+    if (trimmed) {
+      if (trimmed.length < 8) {
+        throw new BadRequestException('Password must be at least 8 characters.');
+      }
+      const passwordHash = await hashPasswordScrypt(trimmed);
+      await this.database.transaction(async (tx) => {
+        await tx
+          .update(users)
+          .set({
+            passwordHash,
+            status: 'ACTIVE',
+            failedLoginAttempts: 0,
+            lockedUntil: null,
+            updatedAt: new Date(),
+          })
+          .where(eq(users.id, targetUserId));
+        await tx
+          .update(authSessions)
+          .set({ revokedAt: new Date() })
+          .where(and(eq(authSessions.userId, targetUserId), isNull(authSessions.revokedAt)));
+      });
+      return { resetMode: 'PASSWORD', username: target.username, active: true };
+    }
+    const issued = await this.issueCredentialSetupToken(targetUserId, actor.id);
+    return { resetMode: 'TOKEN', username: target.username, ...issued };
+  }
+
+  async createGidcUnit(
+    unit: UnitMaster,
+    codes: { estateCode: string; jurisdictionCode: string },
+  ): Promise<UnitMaster> {
+    const now = new Date();
+    const panNorm = unit.pan.trim().toUpperCase();
+    const panFp = fingerprintPan(panNorm);
+    const gidcIdNorm = unit.gidcUnitId.trim().toUpperCase();
+    const nameNorm = unit.name.trim().toLowerCase();
+    const unitId = unit.id || randomUUID();
+
+    await this.database.transaction(async (tx) => {
+      const [dupMaster] = await tx
+        .select({ id: gidcUnitMasters.id, gidcUnitId: gidcUnitMasters.gidcUnitId })
+        .from(gidcUnitMasters)
+        .where(
+          or(
+            sql`lower(${gidcUnitMasters.gidcUnitId}) = ${gidcIdNorm.toLowerCase()}`,
+            sql`lower(${gidcUnitMasters.name}) = ${nameNorm}`,
+            eq(gidcUnitMasters.panFingerprint, panFp),
+          ),
+        )
+        .limit(1);
+      if (dupMaster) {
+        throw new ConflictException(
+          'A unit with this GIDC Unit ID, name, or Company PAN already exists.',
+        );
+      }
+
+      const [dupAuthUnit] = await tx
+        .select({ id: units.id })
+        .from(units)
+        .where(sql`lower(${units.gidcUnitId}) = ${gidcIdNorm.toLowerCase()}`)
+        .limit(1);
+      if (dupAuthUnit) {
+        throw new ConflictException(
+          'A unit authentication profile with this GIDC Unit ID already exists.',
+        );
+      }
+
+      const encryptedPan = encryptPrivateValue(panNorm);
+      await tx.insert(units).values({
+        id: unitId,
+        gidcUnitId: gidcIdNorm,
+        legalName: unit.name.trim(),
+        panEncrypted: encryptedPan,
+        estateCode: codes.estateCode,
+        jurisdictionCode: codes.jurisdictionCode,
+        status: unit.status === 'ACTIVE' ? 'ACTIVE' : 'SUSPENDED',
+        createdAt: now,
+        updatedAt: now,
+      });
+      await tx.insert(gidcUnitMasters).values({
+        id: unitId,
+        gidcUnitId: gidcIdNorm,
+        name: unit.name.trim(),
+        estateId: unit.estateId,
+        plotNo: unit.plotNo.trim(),
+        jurisdictionId: unit.jurisdictionId,
+        panEncrypted: encryptedPan,
+        panFingerprint: panFp,
+        constitution: unit.constitution,
+        gstNumber: unit.gstNumber ?? null,
+        registrationDate: unit.registrationDate ?? now.toISOString().slice(0, 10),
+        ptrcNumber: unit.ptrcNumber ?? null,
+        ptecNumber: unit.ptecNumber ?? null,
+        registeredHeadcount: unit.registeredHeadcount,
+        address: unit.address.trim(),
+        bankAccountMasked: unit.bankAccountMasked,
+        ifsc: unit.ifsc,
+        authorisedSignatoryName: unit.authorisedSignatoryName.trim(),
+        authorisedSignatoryMobile: unit.authorisedSignatoryMobile.trim(),
+        authorisedSignatoryEmail: unit.authorisedSignatoryEmail.trim().toLowerCase(),
+        verifiedFirstLogin: unit.verifiedFirstLogin,
+        status: unit.status,
+        registrationMode: 'PRODUCTION',
+        updatedAt: now,
+      });
+    });
+
+    const [created] = await this.database
+      .select()
+      .from(gidcUnitMasters)
+      .where(eq(gidcUnitMasters.id, unitId))
+      .limit(1);
+    if (!created) throw new Error('Registered unit could not be loaded.');
+    return {
+      ...unit,
+      id: unitId,
+      gidcUnitId: gidcIdNorm,
+      pan: panNorm,
+    };
+  }
+
+  async updateGidcUnit(
+    unitMasterId: string,
+    updated: UnitMaster,
+    codes?: { estateCode: string; jurisdictionCode: string },
+  ): Promise<UnitMaster> {
+    const now = new Date();
+    const panNorm = updated.pan.trim().toUpperCase();
+    const panFp = fingerprintPan(panNorm);
+    const gidcIdNorm = updated.gidcUnitId.trim().toUpperCase();
+    await this.database.transaction(async (tx) => {
+      const [existing] = await tx
+        .select()
+        .from(gidcUnitMasters)
+        .where(eq(gidcUnitMasters.id, unitMasterId))
+        .limit(1);
+      if (!existing) throw new NotFoundException('Industrial unit not found');
+
+      const encryptedPan = encryptPrivateValue(panNorm);
+      await tx
+        .update(gidcUnitMasters)
+        .set({
+          gidcUnitId: gidcIdNorm,
+          name: updated.name.trim(),
+          estateId: updated.estateId,
+          plotNo: updated.plotNo.trim(),
+          jurisdictionId: updated.jurisdictionId,
+          panEncrypted: encryptedPan,
+          panFingerprint: panFp,
+          gstNumber: updated.gstNumber ?? null,
+          registrationDate: updated.registrationDate ?? existing.registrationDate,
+          constitution: updated.constitution,
+          ptrcNumber: updated.ptrcNumber ?? null,
+          ptecNumber: updated.ptecNumber ?? null,
+          registeredHeadcount: updated.registeredHeadcount,
+          address: updated.address.trim(),
+          authorisedSignatoryName: updated.authorisedSignatoryName.trim(),
+          authorisedSignatoryMobile: updated.authorisedSignatoryMobile.trim(),
+          authorisedSignatoryEmail: updated.authorisedSignatoryEmail.trim().toLowerCase(),
+          status: updated.status,
+          updatedAt: now,
+        })
+        .where(eq(gidcUnitMasters.id, unitMasterId));
+
+      await tx
+        .update(units)
+        .set({
+          gidcUnitId: gidcIdNorm,
+          legalName: updated.name.trim(),
+          panEncrypted: encryptedPan,
+          ...(codes
+            ? {
+                estateCode: codes.estateCode,
+                jurisdictionCode: codes.jurisdictionCode,
+              }
+            : {}),
+          status: updated.status === 'ACTIVE' ? 'ACTIVE' : 'SUSPENDED',
+          updatedAt: now,
+        })
+        .where(eq(units.gidcUnitId, existing.gidcUnitId));
+    });
+    return { ...updated, id: unitMasterId, gidcUnitId: gidcIdNorm, pan: panNorm };
+  }
+
+  async createUnitAdminForUnit(
+    actor: UserAccount,
+    unitMasterId: string,
+    input: {
+      fullName: string;
+      email: string;
+      mobile: string;
+      username: string;
+      password?: string;
+      designation?: string;
+    },
+  ): Promise<{ user: UserAccount; credentialSetupToken?: string; expiresAt?: Date }> {
+    const username = input.username.trim();
+    const email = input.email.trim().toLowerCase();
+    if (
+      !/^[A-Z0-9._@-]{3,64}$/i.test(username) ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
+      !input.fullName.trim() ||
+      !input.mobile.trim()
+    ) {
+      throw new BadRequestException('Invalid Unit Admin profile details.');
+    }
+    if (input.password !== undefined && input.password.trim().length > 0 && input.password.trim().length < 8) {
+      throw new BadRequestException('Initial password must be at least 8 characters.');
+    }
+
+    const [master] = await this.database
+      .select({
+        id: gidcUnitMasters.id,
+        gidcUnitId: gidcUnitMasters.gidcUnitId,
+        name: gidcUnitMasters.name,
+      })
+      .from(gidcUnitMasters)
+      .where(eq(gidcUnitMasters.id, unitMasterId))
+      .limit(1);
+    if (!master) throw new NotFoundException('Industrial unit not found.');
+
+    const [authUnit] = await this.database
+      .select({ id: units.id })
+      .from(units)
+      .where(eq(units.gidcUnitId, master.gidcUnitId))
+      .limit(1);
+    if (!authUnit) {
+      throw new NotFoundException('Unit authentication profile not found.');
+    }
+
+    const userId = randomUUID();
+    const now = new Date();
+    const passwordHash =
+      input.password && input.password.trim().length > 0
+        ? await hashPasswordScrypt(input.password.trim())
+        : null;
+    const isActiveImmediately = Boolean(passwordHash);
+    const rawToken = isActiveImmediately ? undefined : randomBytes(32).toString('base64url');
+    const tokenHash = rawToken ? createHash('sha256').update(rawToken).digest('hex') : undefined;
+    const expiresAt = rawToken ? new Date(now.getTime() + 60 * 60 * 1000) : undefined;
+    const permissions = DEFAULT_UNIT_PERMISSIONS.UNIT_ADMIN;
+
+    try {
+      await this.database.transaction(async (tx) => {
+        await tx.insert(users).values({
+          id: userId,
+          username,
+          fullName: input.fullName.trim(),
+          email,
+          mobile: input.mobile.trim(),
+          designation: input.designation?.trim() || 'Unit Administrator',
+          passwordHash,
+          status: isActiveImmediately ? 'ACTIVE' : 'INVITED',
+          ...(passwordHash ? { passwordChangedAt: now } : {}),
+        });
+        await tx.insert(roleGrants).values({
+          userId,
+          role: 'UNIT',
+          scopeType: 'UNIT',
+          scopeId: authUnit.id,
+          grantedByUserId: actor.id,
+          grantedAt: now,
+          validFrom: now,
+        });
+        await tx.insert(unitMemberships).values({
+          userId,
+          unitId: authUnit.id,
+          subRole: 'UNIT_ADMIN',
+          department: 'ADMIN',
+          permissions,
+          grantedByUserId: actor.id,
+          grantedAt: now,
+        });
+        if (tokenHash && expiresAt) {
+          await tx.insert(authCredentialSetupTokens).values({
+            userId,
+            tokenHash,
+            createdByUserId: actor.id,
+            expiresAt,
+          });
+        }
+      });
+    } catch (error) {
+      if (
+        typeof error === 'object' &&
+        error !== null &&
+        'code' in error &&
+        error.code === '23505'
+      ) {
+        throw new ConflictException('Username or email is already registered.');
+      }
+      throw error;
+    }
+
+    return {
+      ...(rawToken ? { credentialSetupToken: rawToken } : {}),
+      ...(expiresAt ? { expiresAt } : {}),
+      user: {
+        id: userId,
+        username,
+        password: '',
+        fullName: input.fullName.trim(),
+        role: 'UNIT',
+        subRole: 'UNIT_ADMIN',
+        department: 'ADMIN',
+        unitPermissions: permissions,
+        unitId: master.id,
+        email,
+        mobile: input.mobile.trim(),
+        designation: input.designation?.trim() || 'Unit Administrator',
+        active: isActiveImmediately,
         locked: false,
         failedAttempts: 0,
         createdAt: now.toISOString(),
@@ -731,6 +1153,8 @@ export class AuthPersistenceService {
         createdAt: users.createdAt,
         role: roleGrants.role,
         subRole: unitMemberships.subRole,
+        department: unitMemberships.department,
+        unitPermissions: unitMemberships.permissions,
         unitId: gidcUnitMasters.id,
         jurisdictionCode: roleGrants.scopeId,
         jurisdictionId: gidcJurisdictions.id,
@@ -768,13 +1192,27 @@ export class AuthPersistenceService {
     for (const row of rows) {
       const key = `${row.id}:${row.role}`;
       if (unique.has(key)) continue;
+      const subRole = (row.subRole as UnitSubRole | null) ?? undefined;
+      const department =
+        (row.department as DepartmentCode | null) ??
+        (subRole ? defaultDepartmentForSubRole(subRole) : undefined);
+      const unitPermissions =
+        row.role === 'UNIT'
+          ? resolveUnitPermissions({
+              role: 'UNIT',
+              subRole: subRole ?? 'SIGNATORY',
+              unitPermissions: (row.unitPermissions as UnitPermission[] | null) ?? undefined,
+            })
+          : undefined;
       unique.set(key, {
         id: row.id,
         username: row.username,
         password: '',
         fullName: row.fullName,
         role: row.role,
-        ...(row.subRole ? { subRole: row.subRole as UnitSubRole } : {}),
+        ...(subRole ? { subRole } : {}),
+        ...(department ? { department } : {}),
+        ...(unitPermissions ? { unitPermissions } : {}),
         ...(row.unitId ? { unitId: row.unitId } : {}),
         ...(row.jurisdictionId ? { jurisdictionId: row.jurisdictionId } : {}),
         email: row.email,
@@ -1845,6 +2283,8 @@ export class AuthPersistenceService {
         roleGrantId: roleGrants.id,
         role: roleGrants.role,
         subRole: unitMemberships.subRole,
+        department: unitMemberships.department,
+        unitPermissions: unitMemberships.permissions,
         scopeType: roleGrants.scopeType,
         scopeId: roleGrants.scopeId,
       })
@@ -2031,6 +2471,21 @@ export class AuthPersistenceService {
       ...(record.role === 'UNIT' && unitIds[0] ? { unitId: unitIds[0] } : {}),
       ...(record.subRole
         ? { subRole: record.subRole as UnitSubRole }
+        : {}),
+      ...(record.department
+        ? { department: record.department as DepartmentCode }
+        : record.subRole
+          ? { department: defaultDepartmentForSubRole(record.subRole as UnitSubRole) }
+          : {}),
+      ...(record.role === 'UNIT'
+        ? {
+            unitPermissions: resolveUnitPermissions({
+              role: 'UNIT',
+              subRole: (record.subRole as UnitSubRole | null) ?? 'SIGNATORY',
+              unitPermissions:
+                (record.unitPermissions as UnitPermission[] | null) ?? undefined,
+            }),
+          }
         : {}),
       ...(record.scopeType === 'JURISDICTION' &&
       record.scopeId &&

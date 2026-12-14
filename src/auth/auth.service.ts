@@ -13,12 +13,22 @@ import { randomUUID } from 'node:crypto';
 import { AuditService } from '../common/audit.service.js';
 import type { AuthenticatedContext } from '../common/auth.guard.js';
 import { signSessionToken } from '../common/auth.guard.js';
-import { RBAC_MATRIX, sanitizeUser } from '../common/rbac.js';
+import {
+  ALL_UNIT_PERMISSIONS,
+  DEFAULT_UNIT_PERMISSIONS,
+  RBAC_MATRIX,
+  defaultDepartmentForSubRole,
+  hasUnitPermission,
+  resolveUnitPermissions,
+  sanitizeUser,
+} from '../common/rbac.js';
 import { StorageService } from '../common/storage.service.js';
 import type {
   AssociateAuthorisation,
+  DepartmentCode,
   OfficerDelegation,
   StakeholderRole,
+  UnitPermission,
   UnitSubRole,
   UserAccount,
 } from '../common/types.js';
@@ -29,6 +39,7 @@ import {
 } from './auth-persistence.service.js';
 import {
   getDeploymentEnvironment,
+  isDemoModeEnabled,
   isSimulationEnabled,
   requireSimulationEnabled,
 } from '../common/runtime-config.js';
@@ -75,7 +86,7 @@ export class AuthService {
   }
 
   private get demoAuthEnabled(): boolean {
-    if (process.env.PTERP_DEMO_AUTH_ENABLED !== 'true') return false;
+    if (!isDemoModeEnabled()) return false;
 
     const deploymentEnvironment = getDeploymentEnvironment();
     if (process.env.NODE_ENV === 'production') {
@@ -625,19 +636,6 @@ export class AuthService {
       (user) => user.email.toLowerCase() === email,
     );
     if (matchingUnit || existingUser) {
-      if (
-        matchingUnit?.gidcUnitId.toUpperCase() === code &&
-        matchingUnit.name.toLowerCase() === name.toLowerCase() &&
-        existingUser?.unitId === matchingUnit.id &&
-        existingUser.role === 'UNIT'
-      ) {
-        return {
-          user: sanitizeUser(existingUser),
-          unit: { id: matchingUnit.id, name: matchingUnit.name, code },
-          created: false,
-          message: 'This demo unit is already registered.',
-        };
-      }
       throw new ConflictException(
         'Unit name, code, or email is already registered.',
       );
@@ -706,12 +704,12 @@ export class AuthService {
    * UA-02: Unit sub-users (payroll, accounts, signatory)
    */
   async listUsersForActor(auth: AuthenticatedContext) {
-    if (process.env.NODE_ENV === 'production') {
-      if (!this.authPersistence) {
-        throw new ServiceUnavailableException(
-          'PostgreSQL account directory is unavailable.',
-        );
-      }
+    if (process.env.NODE_ENV === 'production' && !this.authPersistence) {
+      throw new ServiceUnavailableException(
+        'PostgreSQL account directory is unavailable.',
+      );
+    }
+    if (this.authPersistence) {
       const users = await this.authPersistence.listUsers(
         auth.user.role === 'UNIT' ? auth.user.unitId : undefined,
       );
@@ -746,6 +744,39 @@ export class AuthService {
     return [sanitizeUser(auth.user)];
   }
 
+  getUnitPermissionsCatalog() {
+    return {
+      departments: ['HR', 'ACCOUNTS', 'ADMIN'] as DepartmentCode[],
+      subRoles: [
+        'UNIT_ADMIN',
+        'HR_ADMIN',
+        'HR_EXECUTIVE',
+        'HR_VIEWER',
+        'ACCOUNTS_ADMIN',
+        'ACCOUNTS_EXECUTIVE',
+        'ACCOUNTS_VIEWER',
+        'SIGNATORY',
+        'PAYROLL_HR',
+        'ACCOUNTS',
+      ] as UnitSubRole[],
+      permissions: ALL_UNIT_PERMISSIONS,
+      defaultsBySubRole: DEFAULT_UNIT_PERMISSIONS,
+    };
+  }
+
+  private assertCanManageUnitUsers(auth: AuthenticatedContext) {
+    if (
+      auth.user.role !== 'UNIT' ||
+      !auth.user.unitId ||
+      (!hasUnitPermission(auth.user, 'UNIT_USERS_MANAGE') &&
+        !hasUnitPermission(auth.user, 'UNIT_ROLES_MANAGE'))
+    ) {
+      throw new ForbiddenException(
+        'Only an authorised Unit Admin or signatory with user management permission can manage unit users',
+      );
+    }
+  }
+
   async createSubUser(
     auth: AuthenticatedContext,
     body: {
@@ -755,19 +786,18 @@ export class AuthService {
       mobile: string;
       subRole: UnitSubRole;
       designation: string;
+      department?: DepartmentCode;
+      permissions?: UnitPermission[];
+      password?: string;
     },
   ) {
-    if (auth.user.role !== 'UNIT' || !auth.user.unitId) {
-      throw new ForbiddenException(
-        'Only a Unit administrator/signatory can create unit sub-users',
+    this.assertCanManageUnitUsers(auth);
+    if (process.env.NODE_ENV === 'production' && !this.authPersistence) {
+      throw new ServiceUnavailableException(
+        'PostgreSQL account provisioning is unavailable.',
       );
     }
-    if (process.env.NODE_ENV === 'production') {
-      if (!this.authPersistence) {
-        throw new ServiceUnavailableException(
-          'PostgreSQL account provisioning is unavailable.',
-        );
-      }
+    if (this.authPersistence) {
       const created = await this.authPersistence.createSubUser(auth.user, body);
       await this.audit.log({
         actorId: auth.user.id,
@@ -776,12 +806,16 @@ export class AuthService {
         action: 'SUB_USER_CREATED',
         entityType: 'UserAccount',
         entityId: created.user.id,
-        summary: `Created invited sub-user ${created.user.username} (${created.user.subRole}) for unit ${auth.user.unitId}`,
+        summary: `Created sub-user ${created.user.username} (${created.user.subRole}, dept=${created.user.department}) for unit ${auth.user.unitId}`,
       });
       return {
         ...sanitizeUser(created.user),
-        credentialSetupToken: created.credentialSetupToken,
-        credentialSetupExpiresAt: created.expiresAt.toISOString(),
+        ...(created.credentialSetupToken
+          ? { credentialSetupToken: created.credentialSetupToken }
+          : {}),
+        ...(created.expiresAt
+          ? { credentialSetupExpiresAt: created.expiresAt.toISOString() }
+          : {}),
       };
     }
 
@@ -791,15 +825,29 @@ export class AuthService {
       throw new BadRequestException('Username already exists');
     }
 
+    const department =
+      body.department ?? defaultDepartmentForSubRole(body.subRole);
+    const unitPermissions = resolveUnitPermissions({
+      role: 'UNIT',
+      subRole: body.subRole,
+      unitPermissions: body.permissions,
+    });
+    const password = body.password?.trim() || 'Password@123';
+    if (password.length < 8) {
+      throw new BadRequestException('Password must be at least 8 characters');
+    }
+
     const subUser: UserAccount = {
       id: `usr-sub-${Date.now()}`,
       username: body.username.trim(),
-      password: 'Password@123',
+      password: await hashPasswordScrypt(password),
       fullName: body.fullName.trim(),
       role: 'UNIT',
       subRole: body.subRole,
+      department,
+      unitPermissions,
       unitId: auth.user.unitId,
-      email: body.email.trim(),
+      email: body.email.trim().toLowerCase(),
       mobile: body.mobile.trim(),
       designation: body.designation.trim(),
       active: true,
@@ -821,6 +869,179 @@ export class AuthService {
     });
 
     return sanitizeUser(subUser);
+  }
+
+  async updateSubUser(
+    auth: AuthenticatedContext,
+    userId: string,
+    body: {
+      fullName?: string;
+      email?: string;
+      mobile?: string;
+      designation?: string;
+      subRole?: UnitSubRole;
+      department?: DepartmentCode;
+      permissions?: UnitPermission[];
+    },
+  ) {
+    this.assertCanManageUnitUsers(auth);
+    if (body.permissions !== undefined || body.subRole !== undefined) {
+      if (!hasUnitPermission(auth.user, 'UNIT_ROLES_MANAGE')) {
+        throw new ForbiddenException(
+          'Missing UNIT_ROLES_MANAGE permission to change roles or permissions',
+        );
+      }
+    }
+    if (this.authPersistence) {
+      const updated = await this.authPersistence.updateSubUser(
+        auth.user,
+        userId,
+        body,
+      );
+      await this.audit.log({
+        actorId: auth.user.id,
+        actorName: auth.user.fullName,
+        actorRole: auth.user.role,
+        action: 'SUB_USER_UPDATED',
+        entityType: 'UserAccount',
+        entityId: userId,
+        summary: `Updated unit user ${updated.username} (${updated.subRole}, dept=${updated.department})`,
+      });
+      return sanitizeUser(updated);
+    }
+    const target = this.storage.db.users.find(
+      (u) => u.id === userId && u.role === 'UNIT' && u.unitId === auth.user.unitId,
+    );
+    if (!target) {
+      throw new NotFoundException('Unit user not found in your industrial unit');
+    }
+    if (body.fullName !== undefined) target.fullName = body.fullName.trim();
+    if (body.email !== undefined) target.email = body.email.trim().toLowerCase();
+    if (body.mobile !== undefined) target.mobile = body.mobile.trim();
+    if (body.designation !== undefined) {
+      target.designation = body.designation.trim();
+    }
+    if (body.subRole !== undefined) target.subRole = body.subRole;
+    if (body.department !== undefined) {
+      target.department = body.department;
+    } else if (body.subRole !== undefined) {
+      target.department = defaultDepartmentForSubRole(body.subRole);
+    }
+    target.unitPermissions = resolveUnitPermissions({
+      role: 'UNIT',
+      subRole: target.subRole ?? 'SIGNATORY',
+      unitPermissions:
+        body.permissions !== undefined ? body.permissions : target.unitPermissions,
+    });
+    this.storage.save();
+    await this.audit.log({
+      actorId: auth.user.id,
+      actorName: auth.user.fullName,
+      actorRole: auth.user.role,
+      action: 'SUB_USER_UPDATED',
+      entityType: 'UserAccount',
+      entityId: userId,
+      summary: `Updated unit user ${target.username} (${target.subRole})`,
+    });
+    return sanitizeUser(target);
+  }
+
+  async setSubUserStatus(
+    auth: AuthenticatedContext,
+    userId: string,
+    active: boolean,
+  ) {
+    this.assertCanManageUnitUsers(auth);
+    if (this.authPersistence) {
+      const result = await this.authPersistence.setSubUserStatus(
+        auth.user,
+        userId,
+        active,
+      );
+      await this.audit.log({
+        actorId: auth.user.id,
+        actorName: auth.user.fullName,
+        actorRole: auth.user.role,
+        action: active ? 'SUB_USER_ACTIVATED' : 'SUB_USER_DEACTIVATED',
+        entityType: 'UserAccount',
+        entityId: userId,
+        summary: `${active ? 'Activated' : 'Deactivated'} unit user ${result.username}`,
+      });
+      return result;
+    }
+    if (auth.user.id === userId && !active) {
+      throw new BadRequestException(
+        'You cannot deactivate your own active Unit Admin account.',
+      );
+    }
+    const target = this.storage.db.users.find(
+      (u) => u.id === userId && u.role === 'UNIT' && u.unitId === auth.user.unitId,
+    );
+    if (!target) {
+      throw new NotFoundException('Unit user not found in your industrial unit');
+    }
+    target.active = active;
+    this.storage.save();
+    await this.audit.log({
+      actorId: auth.user.id,
+      actorName: auth.user.fullName,
+      actorRole: auth.user.role,
+      action: active ? 'SUB_USER_ACTIVATED' : 'SUB_USER_DEACTIVATED',
+      entityType: 'UserAccount',
+      entityId: userId,
+      summary: `${active ? 'Activated' : 'Deactivated'} unit user ${target.username}`,
+    });
+    return { userId, username: target.username, active };
+  }
+
+  async resetSubUserPassword(
+    auth: AuthenticatedContext,
+    userId: string,
+    newPassword?: string,
+  ) {
+    this.assertCanManageUnitUsers(auth);
+    if (this.authPersistence) {
+      const result = await this.authPersistence.resetSubUserPassword(
+        auth.user,
+        userId,
+        newPassword,
+      );
+      await this.audit.log({
+        actorId: auth.user.id,
+        actorName: auth.user.fullName,
+        actorRole: auth.user.role,
+        action: 'SUB_USER_PASSWORD_RESET',
+        entityType: 'UserAccount',
+        entityId: userId,
+        summary: `Reset password for unit user ${result.username}`,
+      });
+      return result;
+    }
+    const target = this.storage.db.users.find(
+      (u) => u.id === userId && u.role === 'UNIT' && u.unitId === auth.user.unitId,
+    );
+    if (!target) {
+      throw new NotFoundException('Unit user not found in your industrial unit');
+    }
+    const pwd = newPassword?.trim() || 'Password@123';
+    if (pwd.length < 8) {
+      throw new BadRequestException('Password must be at least 8 characters');
+    }
+    target.password = await hashPasswordScrypt(pwd);
+    target.locked = false;
+    target.failedAttempts = 0;
+    target.active = true;
+    this.storage.save();
+    await this.audit.log({
+      actorId: auth.user.id,
+      actorName: auth.user.fullName,
+      actorRole: auth.user.role,
+      action: 'SUB_USER_PASSWORD_RESET',
+      entityType: 'UserAccount',
+      entityId: userId,
+      summary: `Reset password for unit user ${target.username}`,
+    });
+    return { resetMode: 'PASSWORD', username: target.username, active: true };
   }
 
   /**

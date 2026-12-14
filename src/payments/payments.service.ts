@@ -9,7 +9,7 @@ import {
 } from '@nestjs/common';
 import { AuditService } from '../common/audit.service.js';
 import type { AuthenticatedContext } from '../common/auth.guard.js';
-import { assertMakerChecker } from '../common/rbac.js';
+import { assertMakerChecker, hasUnitPermission } from '../common/rbac.js';
 import { StorageService } from '../common/storage.service.js';
 import type {
   ChallanRecord,
@@ -34,6 +34,7 @@ import {
   parsePtStatementCsv,
   type ParsedPtStatement,
 } from './pt-statement-import.js';
+import { convertXlsxBufferToCsvText } from './xlsx-reader.js';
 import {
   PtPaymentPersistenceService,
   type PtPaymentReceiptData,
@@ -232,10 +233,22 @@ export class PaymentsService {
     }
 
     let csvText: string;
-    try {
-      csvText = new TextDecoder('utf-8', { fatal: true }).decode(file.buffer);
-    } catch {
-      throw new BadRequestException('CSV file must use UTF-8 encoding.');
+    if (file.originalname.toLowerCase().endsWith('.xlsx')) {
+      csvText = convertXlsxBufferToCsvText(file.buffer);
+    } else if (
+      file.buffer.length >= 2 &&
+      file.buffer[0] === 0xff &&
+      file.buffer[1] === 0xfe
+    ) {
+      csvText = new TextDecoder('utf-16le').decode(file.buffer.subarray(2));
+    } else {
+      try {
+        csvText = new TextDecoder('utf-8', { fatal: true }).decode(file.buffer);
+      } catch {
+        throw new BadRequestException(
+          'CSV file must use UTF-8 encoding (or upload a .xlsx workbook).',
+        );
+      }
     }
     const parsed = parsePtStatementCsv(csvText);
     const fileSha256 = createHash('sha256').update(file.buffer).digest('hex');
@@ -435,6 +448,32 @@ export class PaymentsService {
           line.statementId === statement.id,
       )
       .sort((left, right) => left.lineNumber - right.lineNumber);
+  }
+
+  async listPtStatementPayments(
+    auth: AuthenticatedContext,
+    statementId: string,
+  ): Promise<PtEmployeePaymentRecord[]> {
+    const statement = await this.findWorkflow<PtStatementRecord>(
+      'PT_STATEMENT',
+      statementId,
+      this.storage.db.ptStatements,
+    );
+    if (!statement) throw new NotFoundException('PT statement not found.');
+    this.assertPtStatementUnitAccess(auth, statement.unitId);
+    if (this.ptPaymentPersistence) {
+      return this.ptPaymentPersistence.listStatementPayments(
+        statement.unitId,
+        statement.id,
+      );
+    }
+    return this.storage.db.ptEmployeePayments
+      .filter(
+        (payment) =>
+          payment.unitId === statement.unitId &&
+          payment.statementId === statement.id,
+      )
+      .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
   }
 
   async createPtPaymentOrder(
@@ -686,6 +725,13 @@ export class PaymentsService {
     );
     if (!statement) throw new NotFoundException('PT statement not found.');
     this.assertPtStatementUnitAccess(auth, statement.unitId);
+    const unit = this.masterPersistence
+      ? await this.masterPersistence.findUnit(statement.unitId).catch((error: unknown) => {
+          if (error instanceof NotFoundException) return undefined;
+          throw error;
+        })
+      : this.storage.db.units.find((candidate) => candidate.id === statement.unitId);
+    const unitAddress = unit?.address;
     if (this.ptPaymentPersistence) {
       const receipt = await this.ptPaymentPersistence.getReceipt(
         statement.unitId,
@@ -694,7 +740,7 @@ export class PaymentsService {
       if (receipt.statement.id !== statementId) {
         throw new NotFoundException('PT payment receipt not found.');
       }
-      return receipt;
+      return unitAddress ? { ...receipt, unitAddress } : receipt;
     }
     const payment = this.storage.db.ptEmployeePayments.find(
       (item) => item.id === paymentId && item.unitId === statement.unitId,
@@ -713,6 +759,7 @@ export class PaymentsService {
       employees: this.storage.db.ptStatementLines
         .filter((line) => line.paymentId === payment.id)
         .sort((left, right) => left.lineNumber - right.lineNumber),
+      ...(unitAddress ? { unitAddress } : {}),
     };
   }
 
@@ -827,6 +874,14 @@ export class PaymentsService {
     if (!unitId) throw new BadRequestException('unitId is required');
     assertPtPeriod(body.period);
     this.assertPtStatementUnitAccess(auth, unitId);
+    if (
+      auth.effectiveRole === 'UNIT' &&
+      !hasUnitPermission(auth.user, 'ACCOUNTS_CHALLAN_MANAGE')
+    ) {
+      throw new ForbiddenException(
+        'Missing ACCOUNTS_CHALLAN_MANAGE permission. HR users cannot generate challans.',
+      );
+    }
     const unit = this.masterPersistence
       ? await this.masterPersistence.findUnit(unitId).catch((error: unknown) => {
           if (error instanceof NotFoundException) return undefined;
@@ -955,6 +1010,14 @@ export class PaymentsService {
 
     if (auth.effectiveRole === 'UNIT' && challan.unitId !== auth.user.unitId) {
       throw new ForbiddenException('Not permitted for this unit');
+    }
+    if (
+      auth.effectiveRole === 'UNIT' &&
+      !hasUnitPermission(auth.user, 'ACCOUNTS_PAYMENT_INITIATE')
+    ) {
+      throw new ForbiddenException(
+        'Missing ACCOUNTS_PAYMENT_INITIATE permission. Only authorised Accounts users may pay PT.',
+      );
     }
     if (
       auth.effectiveRole === 'ASSOCIATE' &&

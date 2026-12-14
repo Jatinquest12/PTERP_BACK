@@ -120,6 +120,20 @@
       "when": 1797239115267,
       "tag": "0016_dry_silk_fever",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1797245040150,
+      "tag": "0017_unit_hierarchy_hr_accounts",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1797246544091,
+      "tag": "0018_phase2_enhancements",
+      "breakpoints": true
     }
   ]
 }

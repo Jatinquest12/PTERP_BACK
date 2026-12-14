@@ -56,8 +56,13 @@ export class PaymentsController {
     @UploadedFile()
     file: { buffer: Buffer; originalname: string } | undefined,
   ) {
-    if (file && !file.originalname.toLowerCase().endsWith('.csv')) {
-      throw new BadRequestException('Upload a CSV file. Excel files are not supported.');
+    if (file) {
+      const lower = file.originalname.toLowerCase();
+      if (!lower.endsWith('.csv') && !lower.endsWith('.xlsx')) {
+        throw new BadRequestException(
+          'Upload a .csv or .xlsx file. Legacy .xls files are not supported.',
+        );
+      }
     }
     return this.paymentsService.previewPtStatement(req.auth!, body, file);
   }
@@ -79,8 +84,13 @@ export class PaymentsController {
     @UploadedFile()
     file: { buffer: Buffer; originalname: string } | undefined,
   ) {
-    if (file && !file.originalname.toLowerCase().endsWith('.csv')) {
-      throw new BadRequestException('Upload a CSV file. Excel files are not supported.');
+    if (file) {
+      const lower = file.originalname.toLowerCase();
+      if (!lower.endsWith('.csv') && !lower.endsWith('.xlsx')) {
+        throw new BadRequestException(
+          'Upload a .csv or .xlsx file. Legacy .xls files are not supported.',
+        );
+      }
     }
     return this.paymentsService.importPtStatement(req.auth!, body, file);
   }
@@ -101,6 +111,15 @@ export class PaymentsController {
     @Param('id') id: string,
   ) {
     return this.paymentsService.listPtStatementLines(req.auth!, id);
+  }
+
+  @RequirePermission('PAYMENT_CHALLAN', ['S', 'P', 'V', 'A'])
+  @Get('pt-statements/:id/payments')
+  listPtStatementPayments(
+    @Req() req: RequestWithAuth,
+    @Param('id') id: string,
+  ) {
+    return this.paymentsService.listPtStatementPayments(req.auth!, id);
   }
 
   @RequirePermission('PAYMENT_CHALLAN', ['S', 'P'])

@@ -1,9 +1,147 @@
 import type {
+  DepartmentCode,
   RbacAction,
   RbacFunction,
   StakeholderRole,
+  UnitPermission,
+  UnitSubRole,
   UserAccount,
 } from './types.js';
+
+export const ALL_UNIT_PERMISSIONS: readonly UnitPermission[] = [
+  'EMPLOYEES_VIEW',
+  'EMPLOYEES_CREATE',
+  'EMPLOYEES_EDIT',
+  'EMPLOYEES_IMPORT',
+  'SALARY_MANAGE',
+  'PT_CALCULATE',
+  'PT_STATEMENT_GENERATE',
+  'PT_STATEMENT_SUBMIT',
+  'PT_PAYMENT_VIEW',
+  'ACCOUNTS_SUBMISSIONS_VIEW',
+  'ACCOUNTS_STATEMENT_REVIEW',
+  'ACCOUNTS_CHALLAN_MANAGE',
+  'ACCOUNTS_PAYMENT_INITIATE',
+  'ACCOUNTS_PAYMENT_HISTORY',
+  'ACCOUNTS_RECEIPT_DOWNLOAD',
+  'UNIT_USERS_MANAGE',
+  'UNIT_ROLES_MANAGE',
+  'UNIT_REPORTS_VIEW',
+];
+
+const HR_DEFAULT_PERMISSIONS: UnitPermission[] = [
+  'EMPLOYEES_VIEW',
+  'EMPLOYEES_CREATE',
+  'EMPLOYEES_EDIT',
+  'EMPLOYEES_IMPORT',
+  'SALARY_MANAGE',
+  'PT_CALCULATE',
+  'PT_STATEMENT_GENERATE',
+  'PT_STATEMENT_SUBMIT',
+  'PT_PAYMENT_VIEW',
+  'UNIT_REPORTS_VIEW',
+];
+
+const ACCOUNTS_ADMIN_DEFAULT_PERMISSIONS: UnitPermission[] = [
+  'ACCOUNTS_SUBMISSIONS_VIEW',
+  'ACCOUNTS_STATEMENT_REVIEW',
+  'ACCOUNTS_CHALLAN_MANAGE',
+  'ACCOUNTS_PAYMENT_INITIATE',
+  'ACCOUNTS_PAYMENT_HISTORY',
+  'ACCOUNTS_RECEIPT_DOWNLOAD',
+  'PT_PAYMENT_VIEW',
+  'UNIT_REPORTS_VIEW',
+];
+
+const ACCOUNTS_EXECUTIVE_DEFAULT_PERMISSIONS: UnitPermission[] = [
+  'ACCOUNTS_SUBMISSIONS_VIEW',
+  'ACCOUNTS_STATEMENT_REVIEW',
+  'ACCOUNTS_CHALLAN_MANAGE',
+  'ACCOUNTS_PAYMENT_HISTORY',
+  'ACCOUNTS_RECEIPT_DOWNLOAD',
+  'PT_PAYMENT_VIEW',
+  'UNIT_REPORTS_VIEW',
+];
+
+const HR_VIEWER_DEFAULT_PERMISSIONS: UnitPermission[] = [
+  'EMPLOYEES_VIEW',
+  'PT_PAYMENT_VIEW',
+  'UNIT_REPORTS_VIEW',
+];
+
+const ACCOUNTS_VIEWER_DEFAULT_PERMISSIONS: UnitPermission[] = [
+  'ACCOUNTS_SUBMISSIONS_VIEW',
+  'ACCOUNTS_PAYMENT_HISTORY',
+  'PT_PAYMENT_VIEW',
+  'UNIT_REPORTS_VIEW',
+];
+
+const UNIT_ADMIN_DEFAULT_PERMISSIONS: UnitPermission[] = [
+  'UNIT_USERS_MANAGE',
+  'UNIT_ROLES_MANAGE',
+  'EMPLOYEES_VIEW',
+  'PT_PAYMENT_VIEW',
+  'ACCOUNTS_SUBMISSIONS_VIEW',
+  'ACCOUNTS_PAYMENT_HISTORY',
+  'ACCOUNTS_RECEIPT_DOWNLOAD',
+  'UNIT_REPORTS_VIEW',
+];
+
+export const DEFAULT_UNIT_PERMISSIONS: Record<UnitSubRole, UnitPermission[]> = {
+  SIGNATORY: [...ALL_UNIT_PERMISSIONS],
+  UNIT_ADMIN: UNIT_ADMIN_DEFAULT_PERMISSIONS,
+  PAYROLL_HR: HR_DEFAULT_PERMISSIONS,
+  HR_ADMIN: HR_DEFAULT_PERMISSIONS,
+  HR_EXECUTIVE: [
+    'EMPLOYEES_VIEW',
+    'EMPLOYEES_CREATE',
+    'EMPLOYEES_EDIT',
+    'EMPLOYEES_IMPORT',
+    'SALARY_MANAGE',
+    'PT_CALCULATE',
+    'PT_STATEMENT_GENERATE',
+    'PT_PAYMENT_VIEW',
+  ],
+  HR_VIEWER: HR_VIEWER_DEFAULT_PERMISSIONS,
+  ACCOUNTS: ACCOUNTS_ADMIN_DEFAULT_PERMISSIONS,
+  ACCOUNTS_ADMIN: ACCOUNTS_ADMIN_DEFAULT_PERMISSIONS,
+  ACCOUNTS_EXECUTIVE: ACCOUNTS_EXECUTIVE_DEFAULT_PERMISSIONS,
+  ACCOUNTS_VIEWER: ACCOUNTS_VIEWER_DEFAULT_PERMISSIONS,
+};
+
+export function defaultDepartmentForSubRole(subRole?: UnitSubRole): DepartmentCode {
+  if (!subRole) return 'ADMIN';
+  if (['PAYROLL_HR', 'HR_ADMIN', 'HR_EXECUTIVE', 'HR_VIEWER'].includes(subRole)) return 'HR';
+  if (['ACCOUNTS', 'ACCOUNTS_ADMIN', 'ACCOUNTS_EXECUTIVE', 'ACCOUNTS_VIEWER'].includes(subRole)) {
+    return 'ACCOUNTS';
+  }
+  return 'ADMIN';
+}
+
+export function resolveUnitPermissions(user: Pick<UserAccount, 'role' | 'subRole' | 'unitPermissions'>): UnitPermission[] {
+  if (user.role !== 'UNIT') return [];
+  if (user.unitPermissions && user.unitPermissions.length > 0) {
+    // Hard invariant: HR roles must never hold payment initiation permission
+    if (
+      user.subRole &&
+      ['PAYROLL_HR', 'HR_ADMIN', 'HR_EXECUTIVE', 'HR_VIEWER'].includes(user.subRole)
+    ) {
+      return user.unitPermissions.filter(
+        (perm) => perm !== 'ACCOUNTS_PAYMENT_INITIATE',
+      );
+    }
+    return user.unitPermissions;
+  }
+  return DEFAULT_UNIT_PERMISSIONS[user.subRole ?? 'SIGNATORY'];
+}
+
+export function hasUnitPermission(
+  user: Pick<UserAccount, 'role' | 'subRole' | 'unitPermissions'>,
+  permission: UnitPermission,
+): boolean {
+  if (user.role !== 'UNIT') return true;
+  return resolveUnitPermissions(user).includes(permission);
+}
 
 export const RBAC_MATRIX: Record<StakeholderRole, Record<RbacFunction, RbacAction>> = {
   UNIT: {
@@ -170,5 +308,12 @@ export function assertMakerChecker(preparedBy: string, approverId: string, conte
 
 export function sanitizeUser(user: UserAccount) {
   const { password: _password, ...safe } = user;
+  if (safe.role === 'UNIT') {
+    return {
+      ...safe,
+      department: safe.department ?? defaultDepartmentForSubRole(safe.subRole),
+      unitPermissions: resolveUnitPermissions(safe),
+    };
+  }
   return safe;
 }

@@ -14,9 +14,19 @@ import {
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { RequirePermission, SessionAuthGuard } from '../common/auth.guard.js';
+import {
+  AllowRoles,
+  RequirePermission,
+  SessionAuthGuard,
+} from '../common/auth.guard.js';
 import type { RequestWithAuth } from '../common/auth.guard.js';
-import type { HelpdeskTicket, TemplateConfig, VaultDocument, WorkflowSlaConfig } from '../common/types.js';
+import type {
+  HelpdeskTicket,
+  TemplateConfig,
+  UnitMaster,
+  VaultDocument,
+  WorkflowSlaConfig,
+} from '../common/types.js';
 import { OperationsService } from './operations.service.js';
 
 @Controller('operations')
@@ -32,6 +42,118 @@ export class OperationsController {
   @Get('units')
   listUnits(@Req() req: RequestWithAuth) {
     return this.opsService.listUnits(req.auth!);
+  }
+
+  @UseGuards(SessionAuthGuard)
+  @AllowRoles('GIDC_ADMIN_OFFICER', 'SYSTEM_ADMIN')
+  @Get('gidc-admin/overview')
+  getGidcAdminOverview(@Req() req: RequestWithAuth) {
+    return this.opsService.getGidcAdminOverview(req.auth!);
+  }
+
+  @UseGuards(SessionAuthGuard)
+  @AllowRoles('GIDC_ADMIN_OFFICER', 'SYSTEM_ADMIN')
+  @Get('units/:id')
+  getGidcUnitDetail(@Req() req: RequestWithAuth, @Param('id') id: string) {
+    return this.opsService.getGidcUnitDetail(req.auth!, id);
+  }
+
+  @UseGuards(SessionAuthGuard)
+  @AllowRoles('GIDC_ADMIN_OFFICER', 'SYSTEM_ADMIN')
+  @Post('units')
+  registerIndustrialUnit(
+    @Req() req: RequestWithAuth,
+    @Body()
+    body: {
+      name: string;
+      gidcUnitId: string;
+      estateId: string;
+      plotNo: string;
+      pan: string;
+      gstNumber?: string;
+      address: string;
+      authorisedSignatoryName: string;
+      authorisedSignatoryEmail: string;
+      authorisedSignatoryMobile: string;
+      registrationDate?: string;
+      status?: UnitMaster['status'];
+      constitution?: UnitMaster['constitution'];
+      jurisdictionId?: string;
+      registeredHeadcount?: number;
+      bankAccountMasked?: string;
+      ifsc?: string;
+    },
+  ) {
+    return this.opsService.registerIndustrialUnit(req.auth!, body);
+  }
+
+  @UseGuards(SessionAuthGuard)
+  @AllowRoles('GIDC_ADMIN_OFFICER', 'SYSTEM_ADMIN')
+  @Patch('units/:id')
+  updateIndustrialUnit(
+    @Req() req: RequestWithAuth,
+    @Param('id') id: string,
+    @Body()
+    body: Partial<{
+      name: string;
+      estateId: string;
+      plotNo: string;
+      pan: string;
+      gstNumber: string;
+      address: string;
+      authorisedSignatoryName: string;
+      authorisedSignatoryEmail: string;
+      authorisedSignatoryMobile: string;
+      registrationDate: string;
+      status: UnitMaster['status'];
+      constitution: UnitMaster['constitution'];
+    }>,
+  ) {
+    return this.opsService.updateIndustrialUnit(req.auth!, id, body);
+  }
+
+  @UseGuards(SessionAuthGuard)
+  @AllowRoles('GIDC_ADMIN_OFFICER', 'SYSTEM_ADMIN')
+  @Post('units/:id/unit-admin')
+  createUnitAdmin(
+    @Req() req: RequestWithAuth,
+    @Param('id') unitId: string,
+    @Body()
+    body: {
+      fullName: string;
+      email: string;
+      mobile: string;
+      username: string;
+      password?: string;
+      designation?: string;
+    },
+  ) {
+    return this.opsService.createUnitAdminAccount(req.auth!, unitId, body);
+  }
+
+  @UseGuards(SessionAuthGuard)
+  @Get('unit-admin/overview')
+  getUnitAdminOverview(@Req() req: RequestWithAuth) {
+    return this.opsService.getUnitAdminOverview(req.auth!);
+  }
+
+  @UseGuards(SessionAuthGuard)
+  @Get('unit-admin/settings')
+  getUnitSettings(@Req() req: RequestWithAuth) {
+    return this.opsService.getUnitSettings(req.auth!);
+  }
+
+  @UseGuards(SessionAuthGuard)
+  @Patch('unit-admin/settings')
+  updateUnitSettings(
+    @Req() req: RequestWithAuth,
+    @Body()
+    body: {
+      requireUnitAdminApproval?: boolean;
+      filingFrequency?: UnitMaster['filingFrequency'];
+    },
+  ) {
+    return this.opsService.updateUnitSettings(req.auth!, body);
   }
 
   @UseGuards(SessionAuthGuard)
@@ -112,6 +234,12 @@ export class OperationsController {
   @Patch('notifications/:id/read')
   markRead(@Param('id') id: string) {
     return this.opsService.markNotificationRead(id);
+  }
+
+  @UseGuards(SessionAuthGuard)
+  @Patch('notifications/read-all')
+  markAllRead(@Req() req: RequestWithAuth) {
+    return this.opsService.markAllNotificationsRead(req.auth!);
   }
 
   @UseGuards(SessionAuthGuard)

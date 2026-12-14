@@ -5,7 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectDrizzle } from '@nestjs/drizzle';
-import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { randomUUID } from 'node:crypto';
 import type {
@@ -27,6 +27,7 @@ export interface PtPaymentReceiptData {
   payment: PtEmployeePaymentRecord;
   statement: PtStatementRecord;
   employees: PtStatementLineRecord[];
+  unitAddress?: string;
 }
 
 function receiptNumber(unitId: string, sequence: number) {
@@ -146,6 +147,31 @@ export class PtPaymentPersistenceService {
       )
       .orderBy(asc(ptStatementLines.lineNumber));
     return rows.map(toLineRecord);
+  }
+
+  async listStatementPayments(
+    unitId: string,
+    statementId: string,
+  ): Promise<PtEmployeePaymentRecord[]> {
+    if (process.env.NODE_ENV !== 'production' && !this.database) {
+      return this.storage.db.ptEmployeePayments
+        .filter(
+          (payment) =>
+            payment.unitId === unitId && payment.statementId === statementId,
+        )
+        .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+    }
+    const rows = await this.database
+      .select()
+      .from(ptPayments)
+      .where(
+        and(
+          eq(ptPayments.unitId, unitId),
+          eq(ptPayments.statementId, statementId),
+        ),
+      )
+      .orderBy(desc(ptPayments.createdAt));
+    return rows.map(toPaymentRecord);
   }
 
   async findPaymentByIdempotencyKey(

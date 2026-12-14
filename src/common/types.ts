@@ -9,7 +9,39 @@ export type StakeholderRole =
   | 'SYSTEM_ADMIN'
   | 'HELPDESK';
 
-export type UnitSubRole = 'SIGNATORY' | 'PAYROLL_HR' | 'ACCOUNTS' | 'UNIT_ADMIN';
+export type UnitSubRole =
+  | 'SIGNATORY'
+  | 'PAYROLL_HR'
+  | 'ACCOUNTS'
+  | 'UNIT_ADMIN'
+  | 'HR_ADMIN'
+  | 'HR_EXECUTIVE'
+  | 'HR_VIEWER'
+  | 'ACCOUNTS_ADMIN'
+  | 'ACCOUNTS_EXECUTIVE'
+  | 'ACCOUNTS_VIEWER';
+
+export type DepartmentCode = 'ADMIN' | 'HR' | 'ACCOUNTS';
+
+export type UnitPermission =
+  | 'EMPLOYEES_VIEW'
+  | 'EMPLOYEES_CREATE'
+  | 'EMPLOYEES_EDIT'
+  | 'EMPLOYEES_IMPORT'
+  | 'SALARY_MANAGE'
+  | 'PT_CALCULATE'
+  | 'PT_STATEMENT_GENERATE'
+  | 'PT_STATEMENT_SUBMIT'
+  | 'PT_PAYMENT_VIEW'
+  | 'ACCOUNTS_SUBMISSIONS_VIEW'
+  | 'ACCOUNTS_STATEMENT_REVIEW'
+  | 'ACCOUNTS_CHALLAN_MANAGE'
+  | 'ACCOUNTS_PAYMENT_INITIATE'
+  | 'ACCOUNTS_PAYMENT_HISTORY'
+  | 'ACCOUNTS_RECEIPT_DOWNLOAD'
+  | 'UNIT_USERS_MANAGE'
+  | 'UNIT_ROLES_MANAGE'
+  | 'UNIT_REPORTS_VIEW';
 
 export type PriorityLevel = 'M' | 'S' | 'C';
 
@@ -37,6 +69,8 @@ export interface UserAccount {
   fullName: string;
   role: StakeholderRole;
   subRole?: UnitSubRole;
+  department?: DepartmentCode;
+  unitPermissions?: UnitPermission[];
   unitId?: string;
   jurisdictionId?: string;
   region?: string;
@@ -120,6 +154,8 @@ export interface UnitMaster {
   jurisdictionId: string;
   pan: string;
   constitution: 'PRIVATE_LIMITED' | 'LLP' | 'PARTNERSHIP' | 'PROPRIETORSHIP' | 'PUBLIC_LIMITED';
+  gstNumber?: string;
+  registrationDate?: string;
   ptrcNumber?: string;
   ptecNumber?: string;
   registeredHeadcount: number;
@@ -130,7 +166,10 @@ export interface UnitMaster {
   authorisedSignatoryMobile: string;
   authorisedSignatoryEmail: string;
   verifiedFirstLogin: boolean;
-  status: 'ACTIVE' | 'SURRENDERED' | 'CANCELLED' | 'PENDING_REG';
+  status: 'ACTIVE' | 'INACTIVE' | 'SURRENDERED' | 'CANCELLED' | 'PENDING_REG';
+  requireUnitAdminApproval?: boolean;
+  filingFrequency?: 'MONTHLY' | 'QUARTERLY' | 'HALF_YEARLY' | 'ANNUAL';
+  history?: Array<{ at: string; by: string; action: string; summary: string }>;
 }
 
 export interface SlabRule {
@@ -278,6 +317,11 @@ export interface EmployeeRecord {
   unitId: string;
   empCode: string;
   name: string;
+  email?: string;
+  mobile?: string;
+  address?: string;
+  designation?: string;
+  department?: string;
   gender: 'MALE' | 'FEMALE' | 'OTHER';
   pan: string;
   joiningDate: string;
@@ -307,7 +351,14 @@ export interface EmployeeMonthlyPay {
   id: string;
   unitId: string;
   period: string; // YYYY-MM
+  financialYear?: string;
   employeeId: string;
+  basicPay?: number;
+  daPay?: number;
+  hraPay?: number;
+  bonusPay?: number;
+  otherAllowancePay?: number;
+  totalSalary?: number;
   grossPay: number;
   ptLiablePay: number;
   arrears: number;
@@ -318,6 +369,10 @@ export interface EmployeeMonthlyPay {
   computedPt: number;
   ruleVersionUsed: string;
   calculationTrace: string[];
+  createdBy?: string;
+  updatedBy?: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface ReturnValidationIssue {
@@ -407,6 +462,92 @@ export interface ChallanRecord {
   createdBy: string;
   createdAt: string;
   paidAt?: string;
+}
+
+export type HrPtSubmissionStatus =
+  | 'DRAFT'
+  | 'CALCULATED'
+  | 'PENDING_UNIT_ADMIN'
+  | 'SUBMITTED'
+  | 'UNDER_REVIEW'
+  | 'APPROVED'
+  | 'REJECTED'
+  | 'PAYMENT_PENDING'
+  | 'PAYMENT_INITIATED'
+  | 'PAID'
+  | 'PAYMENT_FAILED'
+  | 'REVISED';
+
+export interface HrPtSubmissionEmployeeItem {
+  employeeId: string;
+  empCode: string;
+  name: string;
+  designation?: string;
+  department?: string;
+  payHeadsSnapshot?: EmployeeRecord['payHeads'];
+  arrears?: number;
+  lopDays?: number;
+  grossMonthlyPay: number;
+  ptLiablePay: number;
+  computedPt: number;
+  exemptionCode: string;
+  trace: string[];
+}
+
+export interface HrPtSubmissionRecord {
+  id: string;
+  submissionNo: string;
+  unitId: string;
+  unitName: string;
+  gidcUnitId: string;
+  estateName: string;
+  financialYear: string;
+  period: string;
+  ruleVersionUsed: string;
+  totalEmployees: number;
+  applicableEmployees: number;
+  exemptedEmployees: number;
+  totalSalary: number;
+  totalPtLiability: number;
+  lateFee: number;
+  interest: number;
+  creditAdjusted: number;
+  finalPayableAmount: number;
+  status: HrPtSubmissionStatus;
+  revisionNumber: number;
+  revisionReason?: string;
+  previousSubmissionId?: string;
+  employees: HrPtSubmissionEmployeeItem[];
+  preparedByUserId: string;
+  preparedByName: string;
+  preparedAt: string;
+  submittedByUserId?: string;
+  submittedByName?: string;
+  submittedAt?: string;
+  unitAdminApprovedByUserId?: string;
+  unitAdminApprovedByName?: string;
+  unitAdminApprovedAt?: string;
+  reviewedByUserId?: string;
+  reviewedByName?: string;
+  reviewedAt?: string;
+  rejectionReason?: string;
+  challanId?: string;
+  challanNo?: string;
+  paymentTransactionId?: string;
+  paymentIdempotencyKey?: string;
+  paymentMode?: ChallanRecord['paymentMode'];
+  receiptNo?: string;
+  paidAt?: string;
+  paidByUserId?: string;
+  paidByName?: string;
+  updatedAt?: string;
+  history: Array<{
+    at: string;
+    actorId: string;
+    actorName: string;
+    action: string;
+    note: string;
+  }>;
 }
 
 export interface PtStatementRecord {
@@ -654,6 +795,7 @@ export interface NotificationItem {
   bodyEn: string;
   bodyGu: string;
   deliveryStatus: 'DELIVERED' | 'SENT' | 'QUEUED';
+  recordRef?: string;
   read: boolean;
   createdAt: string;
 }
@@ -735,6 +877,7 @@ export interface DatabaseState {
   employees: EmployeeRecord[];
   monthlyPays: EmployeeMonthlyPay[];
   returns: PtReturnRecord[];
+  hrPtSubmissions: HrPtSubmissionRecord[];
   ptStatements: PtStatementRecord[];
   ptStatementLines: PtStatementLineRecord[];
   ptEmployeePayments: PtEmployeePaymentRecord[];

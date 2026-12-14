@@ -7,7 +7,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import type { AuthenticatedContext } from '../common/auth.guard.js';
-import { canPerformAction } from '../common/rbac.js';
+import { canPerformAction, hasUnitPermission } from '../common/rbac.js';
 import { StorageService } from '../common/storage.service.js';
 import type {
   EmployeeMonthlyPay,
@@ -228,9 +228,9 @@ export class EngineService {
 
     let unitId: string;
     if (auth.effectiveRole === 'UNIT') {
-      if (!['SIGNATORY', 'PAYROLL_HR'].includes(auth.user.subRole ?? '')) {
+      if (!hasUnitPermission(auth.user, 'PT_CALCULATE')) {
         throw new ForbiddenException(
-          'Only unit signatory or payroll users may calculate PT',
+          'Only authorised unit HR/signatory users with PT_CALCULATE permission may calculate PT',
         );
       }
       if (!auth.user.unitId) {
@@ -294,15 +294,17 @@ export class EngineService {
       );
     }
 
-    if (!this.employeePersistence) {
-      throw new Error(
-        'PostgreSQL employee payroll persistence is unavailable.',
-      );
-    }
-    const [unitEmployees, monthlyPays] = await Promise.all([
-      this.employeePersistence.listEmployees([unitId]),
-      this.employeePersistence.getMonthlyPays(unitId, request.period),
-    ]);
+    const [unitEmployees, monthlyPays] = this.employeePersistence
+      ? await Promise.all([
+          this.employeePersistence.listEmployees([unitId]),
+          this.employeePersistence.getMonthlyPays(unitId, request.period),
+        ])
+      : [
+          this.storage.db.employees.filter((e) => e.unitId === unitId),
+          this.storage.db.monthlyPays.filter(
+            (m) => m.unitId === unitId && m.period === request.period,
+          ),
+        ];
     const employees = unitEmployees.filter(
       (employee) => employee.status === 'ACTIVE',
     );
@@ -331,12 +333,29 @@ export class EngineService {
     employee: EmployeeRecord,
     monthlyPay?: EmployeeMonthlyPay,
   ): EmployeeCalcInput {
+    const hasMonthlyPayHeads =
+      monthlyPay &&
+      monthlyPay.basicPay !== undefined &&
+      (monthlyPay.basicPay > 0 ||
+        (monthlyPay.daPay ?? 0) > 0 ||
+        (monthlyPay.hraPay ?? 0) > 0 ||
+        (monthlyPay.bonusPay ?? 0) > 0 ||
+        (monthlyPay.otherAllowancePay ?? 0) > 0);
+    const payHeads = hasMonthlyPayHeads
+      ? {
+          basic: monthlyPay.basicPay ?? 0,
+          da: monthlyPay.daPay ?? 0,
+          hra: monthlyPay.hraPay ?? 0,
+          bonus: monthlyPay.bonusPay ?? 0,
+          otherAllowance: monthlyPay.otherAllowancePay ?? 0,
+        }
+      : employee.payHeads;
     return {
       employeeId: employee.id,
       empCode: employee.empCode,
       name: employee.name,
       gender: employee.gender,
-      payHeads: employee.payHeads,
+      payHeads,
       arrears: monthlyPay?.arrears ?? 0,
       lopDays: monthlyPay?.lopDays ?? 0,
       joiningDate: employee.joiningDate,

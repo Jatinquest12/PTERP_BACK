@@ -2,6 +2,7 @@ import { ServiceUnavailableException } from '@nestjs/common';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import {
   getDeploymentEnvironment,
+  isDemoModeEnabled,
   isSimulationEnabled,
   requireSimulationEnabled,
 } from '../common/runtime-config.js';
@@ -95,26 +96,15 @@ export class SimulatedOtpProvider implements OtpProvider {
     return (
       (userId === YADAV_DEMO_ACCOUNT_ID ||
         username?.trim().toLowerCase() === 'yadav@admin.com') &&
-      process.env.PTERP_DEMO_AUTH_ENABLED === 'true' &&
+      isDemoModeEnabled() &&
       environment !== 'production'
     );
   }
 
   private codeFor(challengeId: string, userId?: string): string {
     const environment = getDeploymentEnvironment();
-    if (
-      userId === YADAV_DEMO_ACCOUNT_ID &&
-      process.env.PTERP_DEMO_AUTH_ENABLED === 'true' &&
-      (environment === 'development' || environment === 'test')
-    ) {
-      return '123456';
-    }
-
-    if (
-      process.env.PTERP_DEMO_AUTH_ENABLED === 'true' &&
-      environment === 'staging'
-    ) {
-      if (userId === YADAV_DEMO_ACCOUNT_ID) {
+    if (isDemoModeEnabled() && environment !== 'production') {
+      if (userId === YADAV_DEMO_ACCOUNT_ID && environment === 'staging') {
         const code = process.env.PTERP_YADAV_DEMO_OTP;
         if (!code || !/^\d{6}$/.test(code)) {
           throw new ServiceUnavailableException(

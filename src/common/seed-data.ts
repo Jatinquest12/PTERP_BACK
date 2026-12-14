@@ -1273,6 +1273,7 @@ export function createInitialSeedState(): DatabaseState {
         qrToken: 'QR-ACK-202610-0118',
       },
     ],
+    hrPtSubmissions: [],
     ptStatements: [],
     ptStatementLines: [],
     ptEmployeePayments: [],

@@ -2,22 +2,38 @@ import { randomUUID } from 'node:crypto';
 import type { Readable } from 'node:stream';
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { AuditService } from '../common/audit.service.js';
 import type { AuthenticatedContext } from '../common/auth.guard.js';
-import { maskPan } from '../common/rbac.js';
+import {
+  DEFAULT_UNIT_PERMISSIONS,
+  hasUnitPermission,
+  maskPan,
+  sanitizeUser,
+} from '../common/rbac.js';
 import { StorageService } from '../common/storage.service.js';
 import type {
+  ChallanRecord,
   HelpdeskTicket,
+  HrPtSubmissionRecord,
   NotificationItem,
   TemplateConfig,
+  UnitMaster,
+  UserAccount,
   VaultDocument,
   WorkflowSlaConfig,
 } from '../common/types.js';
+import {
+  AuthPersistenceService,
+  hashPasswordScrypt,
+} from '../auth/auth-persistence.service.js';
+import { EmployeePersistenceService } from '../employees/employee-persistence.service.js';
 import { GidcMasterPersistenceService } from '../database/gidc-master-persistence.service.js';
 import { UnitLedgerPersistenceService } from '../database/unit-ledger-persistence.service.js';
 import {
@@ -72,6 +88,8 @@ export class OperationsService {
     private readonly workflowPersistence?: WorkflowPersistenceService,
     private readonly vaultFileStorage?: VaultFileStorageService,
     private readonly malwareScanner?: DocumentMalwareScannerService,
+    @Optional() private readonly authPersistence?: AuthPersistenceService,
+    @Optional() private readonly empPersistence?: EmployeePersistenceService,
   ) {
     assertProductionDependencies('OperationsService', {
       masterPersistence,
@@ -424,6 +442,18 @@ export class OperationsService {
     return n;
   }
 
+  async markAllNotificationsRead(auth: AuthenticatedContext) {
+    const items = await this.listNotifications(auth);
+    let updated = 0;
+    for (const item of items) {
+      if (!item.read) {
+        await this.markNotificationRead(item.id);
+        updated += 1;
+      }
+    }
+    return { updated };
+  }
+
   // --- Dashboards & Reports (5.12) ---
   async getDashboard(auth: AuthenticatedContext) {
     const units = await this.listUnits(auth);
@@ -694,5 +724,731 @@ export class OperationsService {
     ticket.updatedAt = new Date().toISOString();
     this.storage.save();
     return ticket;
+  }
+
+  private assertGidcAdmin(auth: AuthenticatedContext) {
+    if (!['GIDC_ADMIN_OFFICER', 'SYSTEM_ADMIN'].includes(auth.effectiveRole)) {
+      throw new ForbiddenException(
+        'Only GIDC Admin or System Admin may manage industrial units',
+      );
+    }
+  }
+
+  async getGidcAdminOverview(auth: AuthenticatedContext) {
+    this.assertGidcAdmin(auth);
+    const [units, employees, submissions, challans] = await Promise.all([
+      this.masterPersistence
+        ? this.masterPersistence.listUnits()
+        : Promise.resolve(this.storage.db.units),
+      this.empPersistence
+        ? this.empPersistence.listEmployees()
+        : Promise.resolve(this.storage.db.employees),
+      this.listWorkflow<HrPtSubmissionRecord>(
+        'HR_PT_SUBMISSION',
+        this.storage.db.hrPtSubmissions,
+      ),
+      this.listWorkflow<ChallanRecord>('CHALLAN', this.storage.db.challans),
+    ]);
+
+    const unitNameMap = new Map(units.map((u) => [u.id, u.name]));
+    const activeUnits = units.filter((u) => u.status === 'ACTIVE').length;
+    const inactiveUnits = units.filter((u) => u.status !== 'ACTIVE').length;
+    const totalRegisteredEmployees = employees.filter(
+      (e) => e.status === 'ACTIVE',
+    ).length;
+    const totalPtCollected = challans
+      .filter((c) => c.status === 'PAID')
+      .reduce((sum, c) => sum + c.totalAmount, 0);
+    const pendingPtFromChallans = challans
+      .filter((c) => c.status !== 'PAID')
+      .reduce((sum, c) => sum + c.totalAmount, 0);
+    const pendingPtFromSubmissions = submissions
+      .filter(
+        (s) =>
+          [
+            'SUBMITTED',
+            'UNDER_REVIEW',
+            'APPROVED',
+            'PAYMENT_PENDING',
+            'PAYMENT_INITIATED',
+            'PAYMENT_FAILED',
+          ].includes(s.status) && !s.challanId,
+      )
+      .reduce((sum, s) => sum + s.totalPtLiability, 0);
+    const pendingPtPayments = pendingPtFromChallans + pendingPtFromSubmissions;
+    const totalPtLiability = totalPtCollected + pendingPtPayments;
+
+    const recentRegistrations = [...units]
+      .sort((a, b) =>
+        (b.registrationDate ?? '').localeCompare(a.registrationDate ?? ''),
+      )
+      .slice(0, 8)
+      .map((u) => ({
+        id: u.id,
+        gidcUnitId: u.gidcUnitId,
+        name: u.name,
+        estateId: u.estateId,
+        plotNo: u.plotNo,
+        registrationDate: u.registrationDate,
+        status: u.status,
+      }));
+
+    const recentPaymentActivities = [...challans]
+      .sort((a, b) =>
+        (b.paidAt ?? b.createdAt).localeCompare(a.paidAt ?? a.createdAt),
+      )
+      .slice(0, 8)
+      .map((c) => ({
+        id: c.id,
+        challanNo: c.challanNo,
+        unitId: c.unitId,
+        unitName: unitNameMap.get(c.unitId) ?? c.unitId,
+        period: c.period,
+        totalAmount: c.totalAmount,
+        status: c.status,
+        paymentMode: c.paymentMode,
+        at: c.paidAt ?? c.createdAt,
+      }));
+
+    return {
+      kpis: {
+        totalUnits: units.length,
+        activeUnits,
+        inactiveUnits,
+        totalRegisteredEmployees,
+        totalPtLiability,
+        totalPtCollected,
+        pendingPtPayments,
+      },
+      recentRegistrations,
+      recentPaymentActivities,
+    };
+  }
+
+  async getGidcUnitDetail(auth: AuthenticatedContext, unitId: string) {
+    this.assertGidcAdmin(auth);
+    const unit = this.masterPersistence
+      ? await this.masterPersistence.findUnit(unitId)
+      : this.storage.db.units.find((u) => u.id === unitId);
+    if (!unit) throw new NotFoundException('Industrial unit not found');
+
+    const [users, employees, submissions, challans, auditLogs] =
+      await Promise.all([
+        this.authPersistence
+          ? this.authPersistence.listUsers(unitId)
+          : Promise.resolve(
+              this.storage.db.users.filter((u) => u.unitId === unitId),
+            ),
+        this.empPersistence
+          ? this.empPersistence.listEmployees([unitId])
+          : Promise.resolve(
+              this.storage.db.employees.filter((e) => e.unitId === unitId),
+            ),
+        this.listWorkflow<HrPtSubmissionRecord>(
+          'HR_PT_SUBMISSION',
+          this.storage.db.hrPtSubmissions,
+        ),
+        this.listWorkflow<ChallanRecord>('CHALLAN', this.storage.db.challans),
+        this.audit.list(),
+      ]);
+
+    const unitAdmins = users
+      .filter((u) => u.subRole === 'UNIT_ADMIN' || u.subRole === 'SIGNATORY')
+      .map(sanitizeUser);
+    const unitHistory = auditLogs
+      .filter(
+        (a) => a.entityId === unitId || a.summary.includes(unit.gidcUnitId),
+      )
+      .slice(0, 20);
+
+    return {
+      unit,
+      unitAdmins,
+      userCount: users.length,
+      employeeCount: employees.length,
+      submissionCount: submissions.filter((s) => s.unitId === unitId).length,
+      paidTotal: challans
+        .filter((c) => c.unitId === unitId && c.status === 'PAID')
+        .reduce((sum, c) => sum + c.totalAmount, 0),
+      history: unit.history?.length ? unit.history : unitHistory,
+      auditEvents: unitHistory,
+    };
+  }
+
+  async registerIndustrialUnit(
+    auth: AuthenticatedContext,
+    body: {
+      name: string;
+      gidcUnitId: string;
+      estateId: string;
+      plotNo: string;
+      pan: string;
+      gstNumber?: string;
+      address: string;
+      authorisedSignatoryName: string;
+      authorisedSignatoryEmail: string;
+      authorisedSignatoryMobile: string;
+      registrationDate?: string;
+      status?: UnitMaster['status'];
+      constitution?: UnitMaster['constitution'];
+      jurisdictionId?: string;
+      registeredHeadcount?: number;
+      bankAccountMasked?: string;
+      ifsc?: string;
+    },
+  ): Promise<UnitMaster> {
+    this.assertGidcAdmin(auth);
+    const name = body.name?.trim() ?? '';
+    const gidcUnitId = body.gidcUnitId?.trim().toUpperCase() ?? '';
+    const estateId = body.estateId?.trim() ?? '';
+    const plotNo = body.plotNo?.trim() ?? '';
+    const pan = body.pan?.trim().toUpperCase() ?? '';
+    const address = body.address?.trim() ?? '';
+    const contactName = body.authorisedSignatoryName?.trim() ?? '';
+    const email = body.authorisedSignatoryEmail?.trim().toLowerCase() ?? '';
+    const mobile = body.authorisedSignatoryMobile?.trim() ?? '';
+    const gstNumber = body.gstNumber?.trim().toUpperCase() || undefined;
+    const status: UnitMaster['status'] = body.status ?? 'ACTIVE';
+    const registrationDate =
+      body.registrationDate?.trim() || new Date().toISOString().slice(0, 10);
+
+    if (
+      !name ||
+      !gidcUnitId ||
+      !estateId ||
+      !plotNo ||
+      !pan ||
+      !address ||
+      !contactName ||
+      !email ||
+      !mobile
+    ) {
+      throw new BadRequestException(
+        'All required unit registration fields must be filled.',
+      );
+    }
+    if (!/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(pan)) {
+      throw new BadRequestException(
+        'Company PAN must follow the 10-character PAN format (e.g. ABCDE1234F).',
+      );
+    }
+    if (
+      gstNumber &&
+      !/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(gstNumber)
+    ) {
+      throw new BadRequestException('Invalid 15-character GSTIN format.');
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      throw new BadRequestException('Invalid official email address.');
+    }
+    if (!/^[0-9+\-\s]{8,15}$/.test(mobile)) {
+      throw new BadRequestException('Invalid contact mobile number.');
+    }
+
+    const estates = this.masterPersistence
+      ? await this.masterPersistence.listEstateMasters()
+      : this.storage.db.estates;
+    const jurisdictions = this.masterPersistence
+      ? await this.masterPersistence.listJurisdictions()
+      : this.storage.db.jurisdictions;
+    const estate = estates.find(
+      (e) =>
+        e.id === estateId ||
+        e.code.toUpperCase() === estateId.toUpperCase() ||
+        e.nameEn.toLowerCase() === estateId.toLowerCase(),
+    );
+    const resolvedEstateId = estate?.id ?? estateId;
+    const resolvedJurisdictionId =
+      body.jurisdictionId ??
+      estate?.jurisdictionId ??
+      jurisdictions[0]?.id ??
+      'JUR-AND';
+    const jurisdiction = jurisdictions.find(
+      (j) => j.id === resolvedJurisdictionId,
+    );
+
+    const newUnit: UnitMaster = {
+      id: randomUUID(),
+      gidcUnitId,
+      name,
+      estateId: resolvedEstateId,
+      plotNo,
+      jurisdictionId: resolvedJurisdictionId,
+      pan,
+      gstNumber,
+      constitution: body.constitution ?? 'PRIVATE_LIMITED',
+      registeredHeadcount: Number(body.registeredHeadcount ?? 0),
+      address,
+      bankAccountMasked: body.bankAccountMasked?.trim() || 'XXXX0000',
+      ifsc: body.ifsc?.trim().toUpperCase() || 'SBIN0000001',
+      authorisedSignatoryName: contactName,
+      authorisedSignatoryMobile: mobile,
+      authorisedSignatoryEmail: email,
+      registrationDate,
+      verifiedFirstLogin: true,
+      status,
+      history: [
+        {
+          at: new Date().toISOString(),
+          by: auth.user.fullName,
+          action: 'UNIT_REGISTERED',
+          summary: `Industrial unit registered by GIDC Admin (${status})`,
+        },
+      ],
+    };
+
+    let saved: UnitMaster;
+    if (this.authPersistence) {
+      saved = await this.authPersistence.createGidcUnit(newUnit, {
+        estateCode: estate?.code ?? resolvedEstateId,
+        jurisdictionCode: jurisdiction?.code ?? resolvedJurisdictionId,
+      });
+    } else {
+      const duplicate = this.storage.db.units.find(
+        (u) =>
+          u.gidcUnitId.toUpperCase() === gidcUnitId ||
+          u.name.toLowerCase() === name.toLowerCase() ||
+          u.pan.toUpperCase() === pan,
+      );
+      if (duplicate) {
+        throw new ConflictException(
+          'A unit with this GIDC Unit ID, name, or Company PAN already exists.',
+        );
+      }
+      this.storage.db.units.push(newUnit);
+      this.storage.save();
+      saved = newUnit;
+    }
+
+    await this.audit.log({
+      actorId: auth.user.id,
+      actorName: auth.user.fullName,
+      actorRole: auth.user.role,
+      action: 'GIDC_UNIT_REGISTERED',
+      entityType: 'UnitMaster',
+      entityId: saved.id,
+      summary: `GIDC Admin registered unit ${saved.name} (${saved.gidcUnitId}) with status ${saved.status}`,
+    });
+    return saved;
+  }
+
+  async updateIndustrialUnit(
+    auth: AuthenticatedContext,
+    unitId: string,
+    body: Partial<{
+      name: string;
+      estateId: string;
+      plotNo: string;
+      pan: string;
+      gstNumber: string;
+      address: string;
+      authorisedSignatoryName: string;
+      authorisedSignatoryEmail: string;
+      authorisedSignatoryMobile: string;
+      registrationDate: string;
+      status: UnitMaster['status'];
+      constitution: UnitMaster['constitution'];
+    }>,
+  ): Promise<UnitMaster> {
+    this.assertGidcAdmin(auth);
+    const existing = this.masterPersistence
+      ? await this.masterPersistence.findUnit(unitId)
+      : this.storage.db.units.find((u) => u.id === unitId);
+    if (!existing) throw new NotFoundException('Industrial unit not found');
+
+    const pan = (body.pan ?? existing.pan).trim().toUpperCase();
+    if (!/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(pan)) {
+      throw new BadRequestException('Invalid Company PAN format.');
+    }
+    const email = (
+      body.authorisedSignatoryEmail ?? existing.authorisedSignatoryEmail
+    )
+      .trim()
+      .toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      throw new BadRequestException('Invalid official email address.');
+    }
+    const mobile = (
+      body.authorisedSignatoryMobile ?? existing.authorisedSignatoryMobile
+    ).trim();
+    if (!/^[0-9+\-\s]{8,15}$/.test(mobile)) {
+      throw new BadRequestException('Invalid contact mobile number.');
+    }
+    const gstNumber =
+      body.gstNumber !== undefined
+        ? body.gstNumber.trim().toUpperCase() || undefined
+        : existing.gstNumber;
+    if (
+      gstNumber &&
+      !/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(gstNumber)
+    ) {
+      throw new BadRequestException('Invalid 15-character GSTIN format.');
+    }
+
+    const updated: UnitMaster = {
+      ...existing,
+      ...(body.name !== undefined ? { name: body.name.trim() } : {}),
+      ...(body.estateId !== undefined
+        ? { estateId: body.estateId.trim() }
+        : {}),
+      ...(body.plotNo !== undefined ? { plotNo: body.plotNo.trim() } : {}),
+      pan,
+      gstNumber,
+      ...(body.address !== undefined ? { address: body.address.trim() } : {}),
+      ...(body.authorisedSignatoryName !== undefined
+        ? { authorisedSignatoryName: body.authorisedSignatoryName.trim() }
+        : {}),
+      authorisedSignatoryEmail: email,
+      authorisedSignatoryMobile: mobile,
+      ...(body.registrationDate !== undefined
+        ? { registrationDate: body.registrationDate.trim() }
+        : {}),
+      ...(body.status !== undefined ? { status: body.status } : {}),
+      ...(body.constitution !== undefined
+        ? { constitution: body.constitution }
+        : {}),
+      history: [
+        {
+          at: new Date().toISOString(),
+          by: auth.user.fullName,
+          action:
+            body.status && body.status !== existing.status
+              ? 'UNIT_STATUS_CHANGED'
+              : 'UNIT_UPDATED',
+          summary:
+            body.status && body.status !== existing.status
+              ? `Unit status changed ${existing.status} -> ${body.status}`
+              : 'Unit profile updated by GIDC Admin',
+        },
+        ...(existing.history ?? []),
+      ],
+    };
+
+    const estates = this.masterPersistence
+      ? await this.masterPersistence.listEstateMasters()
+      : this.storage.db.estates;
+    const jurisdictions = this.masterPersistence
+      ? await this.masterPersistence.listJurisdictions()
+      : this.storage.db.jurisdictions;
+    const estate = estates.find((e) => e.id === updated.estateId);
+    const jurisdiction = jurisdictions.find(
+      (j) => j.id === updated.jurisdictionId,
+    );
+
+    const saved = this.authPersistence
+      ? await this.authPersistence.updateGidcUnit(unitId, updated, {
+          estateCode: estate?.code ?? updated.estateId,
+          jurisdictionCode: jurisdiction?.code ?? updated.jurisdictionId,
+        })
+      : (() => {
+          const idx = this.storage.db.units.findIndex((u) => u.id === unitId);
+          this.storage.db.units[idx] = updated;
+          this.storage.save();
+          return updated;
+        })();
+
+    await this.audit.log({
+      actorId: auth.user.id,
+      actorName: auth.user.fullName,
+      actorRole: auth.user.role,
+      action:
+        body.status && body.status !== existing.status
+          ? 'GIDC_UNIT_STATUS_CHANGED'
+          : 'GIDC_UNIT_UPDATED',
+      entityType: 'UnitMaster',
+      entityId: unitId,
+      summary: `GIDC Admin updated unit ${saved.name} (${saved.gidcUnitId}, status=${saved.status})`,
+    });
+    return saved;
+  }
+
+  async createUnitAdminAccount(
+    auth: AuthenticatedContext,
+    unitId: string,
+    body: {
+      fullName: string;
+      email: string;
+      mobile: string;
+      username: string;
+      password?: string;
+      designation?: string;
+    },
+  ) {
+    this.assertGidcAdmin(auth);
+    if (this.authPersistence) {
+      const created = await this.authPersistence.createUnitAdminForUnit(
+        auth.user,
+        unitId,
+        body,
+      );
+      await this.audit.log({
+        actorId: auth.user.id,
+        actorName: auth.user.fullName,
+        actorRole: auth.user.role,
+        action: 'UNIT_ADMIN_CREATED',
+        entityType: 'UserAccount',
+        entityId: created.user.id,
+        summary: `Created Unit Admin ${created.user.username} for unit ${unitId}`,
+      });
+      return {
+        ...sanitizeUser(created.user),
+        ...(created.credentialSetupToken
+          ? { credentialSetupToken: created.credentialSetupToken }
+          : {}),
+        ...(created.expiresAt
+          ? { credentialSetupExpiresAt: created.expiresAt.toISOString() }
+          : {}),
+      };
+    }
+
+    const unit = this.storage.db.units.find((u) => u.id === unitId);
+    if (!unit) throw new NotFoundException('Industrial unit not found');
+    const username = body.username.trim();
+    const email = body.email.trim().toLowerCase();
+    if (
+      this.storage.db.users.some(
+        (u) =>
+          u.username.toLowerCase() === username.toLowerCase() ||
+          u.email.toLowerCase() === email,
+      )
+    ) {
+      throw new ConflictException('Username or email is already registered.');
+    }
+    const password = body.password?.trim() || 'Password@123';
+    if (password.length < 8) {
+      throw new BadRequestException(
+        'Initial password must be at least 8 characters.',
+      );
+    }
+    const user: UserAccount = {
+      id: `usr-ua-${Date.now()}`,
+      username,
+      password: await hashPasswordScrypt(password),
+      fullName: body.fullName.trim(),
+      role: 'UNIT',
+      subRole: 'UNIT_ADMIN',
+      department: 'ADMIN',
+      unitPermissions: DEFAULT_UNIT_PERMISSIONS.UNIT_ADMIN,
+      unitId,
+      email,
+      mobile: body.mobile.trim(),
+      designation: body.designation?.trim() || 'Unit Administrator',
+      active: true,
+      locked: false,
+      failedAttempts: 0,
+      createdAt: new Date().toISOString(),
+    };
+    this.storage.db.users.push(user);
+    this.storage.save();
+    await this.audit.log({
+      actorId: auth.user.id,
+      actorName: auth.user.fullName,
+      actorRole: auth.user.role,
+      action: 'UNIT_ADMIN_CREATED',
+      entityType: 'UserAccount',
+      entityId: user.id,
+      summary: `Created Unit Admin ${user.username} for unit ${unitId}`,
+    });
+    return sanitizeUser(user);
+  }
+
+  async getUnitAdminOverview(auth: AuthenticatedContext) {
+    if (auth.effectiveRole !== 'UNIT' || !auth.user.unitId) {
+      throw new ForbiddenException(
+        'Only Unit users can view Unit Admin overview',
+      );
+    }
+    if (
+      !hasUnitPermission(auth.user, 'UNIT_REPORTS_VIEW') &&
+      !hasUnitPermission(auth.user, 'UNIT_USERS_MANAGE')
+    ) {
+      throw new ForbiddenException('Missing unit overview permission');
+    }
+    const unitId = auth.user.unitId;
+    const [unit, employees, submissions, challans, users, auditLogs] =
+      await Promise.all([
+        this.masterPersistence
+          ? this.masterPersistence.findUnit(unitId)
+          : Promise.resolve(this.storage.db.units.find((u) => u.id === unitId)),
+        this.empPersistence
+          ? this.empPersistence.listEmployees([unitId])
+          : Promise.resolve(
+              this.storage.db.employees.filter((e) => e.unitId === unitId),
+            ),
+        this.listWorkflow<HrPtSubmissionRecord>(
+          'HR_PT_SUBMISSION',
+          this.storage.db.hrPtSubmissions,
+        ),
+        this.listWorkflow<ChallanRecord>('CHALLAN', this.storage.db.challans),
+        this.authPersistence
+          ? this.authPersistence.listUsers(unitId)
+          : Promise.resolve(
+              this.storage.db.users.filter((u) => u.unitId === unitId),
+            ),
+        this.audit.list(),
+      ]);
+
+    const activeEmployees = employees.filter((e) => e.status === 'ACTIVE');
+    const inactiveEmployees = employees.filter((e) => e.status !== 'ACTIVE');
+    const sixtyDaysAgo = new Date(Date.now() - 60 * 24 * 60 * 60 * 1000)
+      .toISOString()
+      .slice(0, 10);
+    const newlyJoinedEmployees = employees.filter(
+      (e) => e.joiningDate >= sixtyDaysAgo,
+    ).length;
+    const totalMonthlySalary = activeEmployees.reduce(
+      (sum, e) =>
+        sum +
+        e.payHeads.basic +
+        e.payHeads.da +
+        e.payHeads.hra +
+        e.payHeads.bonus +
+        e.payHeads.otherAllowance,
+      0,
+    );
+    const unitSubmissions = submissions.filter((s) => s.unitId === unitId);
+    const latestSubmission = [...unitSubmissions].sort((a, b) =>
+      (b.updatedAt ?? b.preparedAt).localeCompare(a.updatedAt ?? a.preparedAt),
+    )[0];
+    const totalMonthlyPtLiability = latestSubmission?.totalPtLiability ?? 0;
+    const ptPendingForAccounts = unitSubmissions
+      .filter((s) =>
+        [
+          'PENDING_UNIT_ADMIN',
+          'SUBMITTED',
+          'UNDER_REVIEW',
+          'APPROVED',
+          'PAYMENT_PENDING',
+          'PAYMENT_INITIATED',
+          'PAYMENT_FAILED',
+        ].includes(s.status),
+      )
+      .reduce((sum, s) => sum + s.totalPtLiability, 0);
+    const unitChallans = challans.filter((c) => c.unitId === unitId);
+    const ptPaid = unitChallans
+      .filter((c) => c.status === 'PAID')
+      .reduce((sum, c) => sum + c.totalAmount, 0);
+    const failedTransactions = unitChallans.filter((c) => c.status === 'FAILED').length;
+    const pendingHrSubmissions = unitSubmissions.filter((s) =>
+      ['DRAFT', 'CALCULATED', 'REJECTED', 'PENDING_UNIT_ADMIN'].includes(s.status),
+    ).length;
+
+    const hrUsers = users.filter((u) => u.department === 'HR' || ['HR_ADMIN', 'HR_EXECUTIVE', 'HR_VIEWER', 'PAYROLL_HR'].includes(u.subRole ?? ''));
+    const accountsUsers = users.filter((u) => u.department === 'ACCOUNTS' || ['ACCOUNTS_ADMIN', 'ACCOUNTS_EXECUTIVE', 'ACCOUNTS_VIEWER', 'ACCOUNTS'].includes(u.subRole ?? ''));
+
+    const unitUserIds = new Set(users.map((u) => u.id));
+    const recentActivities = auditLogs
+      .filter((a) => unitUserIds.has(a.actorId) || a.entityId === unitId)
+      .slice(0, 15);
+
+    return {
+      unit,
+      kpis: {
+        totalEmployees: employees.length,
+        activeEmployees: activeEmployees.length,
+        inactiveEmployees: inactiveEmployees.length,
+        totalMonthlySalary,
+        totalMonthlyPtLiability,
+        ptPendingForAccounts,
+        ptPaid,
+        pendingHrSubmissions,
+        totalInternalUsers: users.length,
+      },
+      employeeOverview: {
+        totalEmployees: employees.length,
+        activeEmployees: activeEmployees.length,
+        inactiveEmployees: inactiveEmployees.length,
+        newlyJoinedEmployees,
+      },
+      hrOverview: {
+        ptCalculated: unitSubmissions.filter((s) => s.status !== 'REVISED').length,
+        statementsGenerated: unitSubmissions.length,
+        statementsSubmitted: unitSubmissions.filter((s) =>
+          !['DRAFT', 'CALCULATED', 'REVISED'].includes(s.status),
+        ).length,
+        pendingStatements: pendingHrSubmissions,
+      },
+      accountsOverview: {
+        ptPendingForPayment: ptPendingForAccounts,
+        ptApproved: unitSubmissions
+          .filter((s) => ['APPROVED', 'PAYMENT_PENDING', 'PAYMENT_INITIATED', 'PAID'].includes(s.status))
+          .reduce((sum, s) => sum + s.totalPtLiability, 0),
+        ptPaid,
+        failedTransactions,
+      },
+      userOverview: {
+        totalHrUsers: hrUsers.length,
+        totalAccountsUsers: accountsUsers.length,
+        activeUsers: users.filter((u) => u.active).length,
+        inactiveUsers: users.filter((u) => !u.active).length,
+      },
+      recentActivities,
+    };
+  }
+
+  async getUnitSettings(auth: AuthenticatedContext) {
+    if (auth.effectiveRole !== 'UNIT' || !auth.user.unitId) {
+      throw new ForbiddenException('Only Unit users can access unit workflow settings');
+    }
+    const unit = this.masterPersistence
+      ? await this.masterPersistence.findUnit(auth.user.unitId)
+      : this.storage.db.units.find((u) => u.id === auth.user.unitId);
+    if (!unit) throw new NotFoundException('Industrial unit not found');
+    return {
+      unitId: unit.id,
+      unitName: unit.name,
+      gidcUnitId: unit.gidcUnitId,
+      requireUnitAdminApproval: unit.requireUnitAdminApproval ?? false,
+      filingFrequency: unit.filingFrequency ?? 'MONTHLY',
+    };
+  }
+
+  async updateUnitSettings(
+    auth: AuthenticatedContext,
+    body: {
+      requireUnitAdminApproval?: boolean;
+      filingFrequency?: UnitMaster['filingFrequency'];
+    },
+  ) {
+    if (auth.effectiveRole !== 'UNIT' || !auth.user.unitId) {
+      throw new ForbiddenException('Only Unit Admin can update unit workflow settings');
+    }
+    if (
+      !hasUnitPermission(auth.user, 'UNIT_ROLES_MANAGE') &&
+      !hasUnitPermission(auth.user, 'UNIT_USERS_MANAGE')
+    ) {
+      throw new ForbiddenException('Missing Unit Admin permission to update settings');
+    }
+    const unit = this.masterPersistence
+      ? await this.masterPersistence.findUnit(auth.user.unitId)
+      : this.storage.db.units.find((u) => u.id === auth.user.unitId);
+    if (!unit) throw new NotFoundException('Industrial unit not found');
+
+    if (body.requireUnitAdminApproval !== undefined) {
+      unit.requireUnitAdminApproval = Boolean(body.requireUnitAdminApproval);
+    }
+    if (body.filingFrequency !== undefined) {
+      unit.filingFrequency = body.filingFrequency;
+    }
+
+    if (this.masterPersistence) {
+      await this.masterPersistence.saveUnit(unit);
+    } else {
+      this.storage.save();
+    }
+    await this.audit.log({
+      actorId: auth.user.id,
+      actorName: auth.user.fullName,
+      actorRole: auth.user.role,
+      action: 'UNIT_WORKFLOW_SETTINGS_UPDATED',
+      entityType: 'UnitMaster',
+      entityId: unit.id,
+      summary: `Updated settings for ${unit.name}: requireUnitAdminApproval=${unit.requireUnitAdminApproval}, filingFrequency=${unit.filingFrequency}`,
+    });
+    return {
+      unitId: unit.id,
+      requireUnitAdminApproval: unit.requireUnitAdminApproval ?? false,
+      filingFrequency: unit.filingFrequency ?? 'MONTHLY',
+    };
   }
 }

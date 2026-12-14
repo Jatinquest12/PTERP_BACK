@@ -159,6 +159,8 @@ export class GidcMasterPersistenceService {
       jurisdictionId: row.jurisdictionId,
       pan: decryptPan(row.panEncrypted),
       constitution: row.constitution as UnitMaster['constitution'],
+      gstNumber: row.gstNumber ?? undefined,
+      registrationDate: row.registrationDate ?? undefined,
       ptrcNumber: row.ptrcNumber ?? undefined,
       ptecNumber: row.ptecNumber ?? undefined,
       registeredHeadcount: row.registeredHeadcount,
@@ -170,6 +172,8 @@ export class GidcMasterPersistenceService {
       authorisedSignatoryEmail: row.authorisedSignatoryEmail,
       verifiedFirstLogin: row.verifiedFirstLogin,
       status: row.status as UnitMaster['status'],
+      requireUnitAdminApproval: row.requireUnitAdminApproval,
+      filingFrequency: (row.filingFrequency ?? 'MONTHLY') as UnitMaster['filingFrequency'],
     };
   }
 
@@ -180,8 +184,12 @@ export class GidcMasterPersistenceService {
         ...unit,
         panEncrypted: encryptPan(unit.pan),
         panFingerprint: fingerprintPan(unit.pan),
+        gstNumber: unit.gstNumber ?? null,
+        registrationDate: unit.registrationDate ?? null,
         ptrcNumber: unit.ptrcNumber ?? null,
         ptecNumber: unit.ptecNumber ?? null,
+        requireUnitAdminApproval: unit.requireUnitAdminApproval ?? false,
+        filingFrequency: unit.filingFrequency ?? 'MONTHLY',
         updatedAt: new Date(),
       })
       .onConflictDoUpdate({
@@ -194,6 +202,8 @@ export class GidcMasterPersistenceService {
           jurisdictionId: unit.jurisdictionId,
           panEncrypted: encryptPan(unit.pan),
           panFingerprint: fingerprintPan(unit.pan),
+          gstNumber: unit.gstNumber ?? null,
+          registrationDate: unit.registrationDate ?? null,
           constitution: unit.constitution,
           ptrcNumber: unit.ptrcNumber ?? null,
           ptecNumber: unit.ptecNumber ?? null,
@@ -206,6 +216,8 @@ export class GidcMasterPersistenceService {
           authorisedSignatoryEmail: unit.authorisedSignatoryEmail,
           verifiedFirstLogin: unit.verifiedFirstLogin,
           status: unit.status,
+          requireUnitAdminApproval: unit.requireUnitAdminApproval ?? false,
+          filingFrequency: unit.filingFrequency ?? 'MONTHLY',
           updatedAt: new Date(),
         },
       })

@@ -31,6 +31,12 @@ export const unitSubRoleEnum = pgEnum('unit_sub_role', [
   'PAYROLL_HR',
   'ACCOUNTS',
   'UNIT_ADMIN',
+  'HR_ADMIN',
+  'HR_EXECUTIVE',
+  'HR_VIEWER',
+  'ACCOUNTS_ADMIN',
+  'ACCOUNTS_EXECUTIVE',
+  'ACCOUNTS_VIEWER',
 ]);
 
 export const scopeTypeEnum = pgEnum('scope_type', [
@@ -138,6 +144,8 @@ export const unitMemberships = pgTable(
       .notNull()
       .references(() => units.id, { onDelete: 'restrict' }),
     subRole: unitSubRoleEnum('sub_role').notNull(),
+    department: text('department').notNull().default('ADMIN'),
+    permissions: text('permissions').array(),
     grantedByUserId: uuid('granted_by_user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'restrict' }),
@@ -419,6 +427,11 @@ export const employeeRecords = pgTable(
     unitId: text('unit_id').notNull(),
     empCode: text('emp_code').notNull(),
     name: text('name').notNull(),
+    email: text('email').notNull().default(''),
+    mobile: text('mobile').notNull().default(''),
+    address: text('address').notNull().default(''),
+    designation: text('designation').notNull().default(''),
+    department: text('department').notNull().default(''),
     gender: text('gender').notNull(),
     panEncrypted: text('pan_encrypted').notNull(),
     panFingerprint: text('pan_fingerprint').notNull(),
@@ -509,9 +522,36 @@ export const monthlyPays = pgTable(
     id: text('id').primaryKey(),
     unitId: text('unit_id').notNull(),
     period: text('period').notNull(),
+    financialYear: text('financial_year').notNull().default('2026-27'),
     employeeId: text('employee_id')
       .notNull()
       .references(() => employeeRecords.id, { onDelete: 'restrict' }),
+    basicPay: numeric('basic_pay', { precision: 14, scale: 2, mode: 'number' })
+      .notNull()
+      .default(0),
+    daPay: numeric('da_pay', { precision: 14, scale: 2, mode: 'number' })
+      .notNull()
+      .default(0),
+    hraPay: numeric('hra_pay', { precision: 14, scale: 2, mode: 'number' })
+      .notNull()
+      .default(0),
+    bonusPay: numeric('bonus_pay', { precision: 14, scale: 2, mode: 'number' })
+      .notNull()
+      .default(0),
+    otherAllowancePay: numeric('other_allowance_pay', {
+      precision: 14,
+      scale: 2,
+      mode: 'number',
+    })
+      .notNull()
+      .default(0),
+    totalSalary: numeric('total_salary', {
+      precision: 14,
+      scale: 2,
+      mode: 'number',
+    })
+      .notNull()
+      .default(0),
     grossPay: numeric('gross_pay', {
       precision: 14,
       scale: 2,
@@ -538,6 +578,8 @@ export const monthlyPays = pgTable(
     }).notNull(),
     ruleVersionUsed: text('rule_version_used').notNull(),
     calculationTrace: text('calculation_trace').array().notNull(),
+    createdBy: text('created_by').notNull().default('system'),
+    updatedBy: text('updated_by').notNull().default('system'),
     createdAt: timestamp('created_at', { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -736,6 +778,8 @@ export const gidcUnitMasters = pgTable(
     panEncrypted: text('pan_encrypted').notNull(),
     panFingerprint: text('pan_fingerprint').notNull(),
     constitution: text('constitution').notNull(),
+    gstNumber: text('gst_number'),
+    registrationDate: text('registration_date'),
     ptrcNumber: text('ptrc_number'),
     ptecNumber: text('ptec_number'),
     registeredHeadcount: integer('registered_headcount').notNull(),
@@ -747,6 +791,10 @@ export const gidcUnitMasters = pgTable(
     authorisedSignatoryEmail: text('authorised_signatory_email').notNull(),
     verifiedFirstLogin: boolean('verified_first_login').notNull().default(false),
     status: text('status').notNull(),
+    requireUnitAdminApproval: boolean('require_unit_admin_approval')
+      .notNull()
+      .default(false),
+    filingFrequency: text('filing_frequency').notNull().default('MONTHLY'),
     registrationMode: text('registration_mode').notNull().default('GIDC'),
     updatedAt: timestamp('updated_at', { withTimezone: true })
       .notNull()
@@ -773,7 +821,7 @@ export const gidcUnitMasters = pgTable(
     ),
     check(
       'gidc_unit_masters_status_ck',
-      sql`${table.status} IN ('ACTIVE', 'SURRENDERED', 'CANCELLED', 'PENDING_REG')`,
+      sql`${table.status} IN ('ACTIVE', 'INACTIVE', 'SURRENDERED', 'CANCELLED', 'PENDING_REG')`,
     ),
     check(
       'gidc_unit_masters_registration_mode_ck',
@@ -876,7 +924,7 @@ export const workflowRecords = pgTable(
     ),
     check(
       'workflow_records_entity_type_ck',
-      sql`${table.entityType} IN ('PT_RETURN', 'PT_STATEMENT', 'CERTIFICATE', 'CHALLAN', 'PAYMENT_EXCEPTION', 'DEMAND', 'SCRUTINY_CASE', 'REFUND_CLAIM', 'APPEAL', 'DEFAULTER', 'VAULT_DOCUMENT', 'NOTIFICATION', 'TEMPLATE', 'WORKFLOW_SLA', 'HELPDESK_TICKET')`,
+      sql`${table.entityType} IN ('PT_RETURN', 'PT_STATEMENT', 'HR_PT_SUBMISSION', 'CERTIFICATE', 'CHALLAN', 'PAYMENT_EXCEPTION', 'DEMAND', 'SCRUTINY_CASE', 'REFUND_CLAIM', 'APPEAL', 'DEFAULTER', 'VAULT_DOCUMENT', 'NOTIFICATION', 'TEMPLATE', 'WORKFLOW_SLA', 'HELPDESK_TICKET')`,
     ),
     check(
       'workflow_records_payload_consistency_ck',

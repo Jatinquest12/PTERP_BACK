@@ -41,6 +41,8 @@ import { RegistrationPersistenceService } from './registrations/registration-per
 import { RegistrationsService } from './registrations/registrations.service.js';
 import { ReturnsController } from './returns/returns.controller.js';
 import { ReturnsService } from './returns/returns.service.js';
+import { HrSubmissionsController } from './returns/hr-submissions.controller.js';
+import { HrSubmissionsService } from './returns/hr-submissions.service.js';
 import { RulesController } from './rules/rules.controller.js';
 import { RulePersistenceService } from './rules/rule-persistence.service.js';
 import { RulesService } from './rules/rules.service.js';
@@ -58,6 +60,7 @@ import { RulesService } from './rules/rules.service.js';
     RegistrationsController,
     EmployeesController,
     ReturnsController,
+    HrSubmissionsController,
     PaymentsController,
     ComplianceController,
     OperationsController,
@@ -115,6 +118,7 @@ import { RulesService } from './rules/rules.service.js';
     RegistrationsService,
     EmployeesService,
     ReturnsService,
+    HrSubmissionsService,
     PaymentsService,
     PtPaymentPersistenceService,
     SimulatedPtPaymentGateway,

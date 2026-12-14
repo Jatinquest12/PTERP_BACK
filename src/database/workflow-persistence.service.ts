@@ -12,6 +12,7 @@ import { schema, workflowRecords } from './schema.js';
 export type WorkflowEntityType =
   | 'PT_RETURN'
   | 'PT_STATEMENT'
+  | 'HR_PT_SUBMISSION'
   | 'CERTIFICATE'
   | 'CHALLAN'
   | 'PAYMENT_EXCEPTION'
@@ -198,5 +199,18 @@ export class WorkflowPersistenceService {
         );
       return record;
     });
+  }
+
+  async delete(entityType: WorkflowEntityType, id: string): Promise<boolean> {
+    const deleted = await this.database
+      .delete(workflowRecords)
+      .where(
+        and(
+          eq(workflowRecords.entityType, entityType),
+          eq(workflowRecords.recordId, id),
+        ),
+      )
+      .returning({ recordId: workflowRecords.recordId });
+    return deleted.length > 0;
   }
 }

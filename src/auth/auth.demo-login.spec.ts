@@ -109,6 +109,9 @@ describe('AuthService demo logins', () => {
 
     await authService.registerDemoUnit(registration);
     await expect(
+      authService.registerDemoUnit(registration),
+    ).rejects.toThrow('Unit name, code, or email is already registered.');
+    await expect(
       authService.registerDemoUnit({
         ...registration,
         name: 'Another Unit',

@@ -82,8 +82,13 @@ export class EmployeePersistenceService {
         unitId: row.unitId,
         empCode: row.empCode,
         name: row.name,
+        email: row.email ?? undefined,
+        mobile: row.mobile ?? undefined,
         gender: row.gender as EmployeeRecord['gender'],
         pan: decryptPan(row.panEncrypted),
+        address: row.address ?? undefined,
+        designation: row.designation ?? undefined,
+        department: row.department ?? undefined,
         joiningDate: row.joiningDate,
         leavingDate: row.leavingDate ?? undefined,
         payHeads: {
@@ -161,9 +166,14 @@ export class EmployeePersistenceService {
           unitId: employee.unitId,
           empCode: employee.empCode,
           name: employee.name,
+          email: employee.email ?? '',
+          mobile: employee.mobile ?? '',
           gender: employee.gender,
           panEncrypted: encryptPan(employee.pan),
           panFingerprint: fingerprintPan(employee.pan),
+          address: employee.address ?? '',
+          designation: employee.designation ?? '',
+          department: employee.department ?? '',
           joiningDate: employee.joiningDate,
           leavingDate: employee.leavingDate ?? null,
           basicPay: employee.payHeads.basic,
@@ -181,9 +191,14 @@ export class EmployeePersistenceService {
             unitId: employee.unitId,
             empCode: employee.empCode,
             name: employee.name,
+            email: employee.email ?? '',
+            mobile: employee.mobile ?? '',
             gender: employee.gender,
             panEncrypted: encryptPan(employee.pan),
             panFingerprint: fingerprintPan(employee.pan),
+            address: employee.address ?? '',
+            designation: employee.designation ?? '',
+            department: employee.department ?? '',
             joiningDate: employee.joiningDate,
             leavingDate: employee.leavingDate ?? null,
             basicPay: employee.payHeads.basic,
@@ -218,19 +233,29 @@ export class EmployeePersistenceService {
 
   async getMonthlyPays(
     unitId: string,
-    period: string,
+    period?: string,
+    employeeId?: string,
   ): Promise<EmployeeMonthlyPay[]> {
+    const conditions = [eq(monthlyPays.unitId, unitId)];
+    if (period) conditions.push(eq(monthlyPays.period, period));
+    if (employeeId) conditions.push(eq(monthlyPays.employeeId, employeeId));
     const rows = await this.database
       .select()
       .from(monthlyPays)
-      .where(
-        and(eq(monthlyPays.unitId, unitId), eq(monthlyPays.period, period)),
-      );
+      .where(and(...conditions))
+      .orderBy(desc(monthlyPays.updatedAt));
     return rows.map((row) => ({
       id: row.id,
       unitId: row.unitId,
       period: row.period,
+      financialYear: row.financialYear,
       employeeId: row.employeeId,
+      basicPay: row.basicPay,
+      daPay: row.daPay,
+      hraPay: row.hraPay,
+      bonusPay: row.bonusPay,
+      otherAllowancePay: row.otherAllowancePay,
+      totalSalary: row.totalSalary,
       grossPay: row.grossPay,
       ptLiablePay: row.ptLiablePay,
       arrears: row.arrears,
@@ -241,17 +266,51 @@ export class EmployeePersistenceService {
       computedPt: row.computedPt,
       ruleVersionUsed: row.ruleVersionUsed,
       calculationTrace: row.calculationTrace,
+      createdBy: row.createdBy,
+      updatedBy: row.updatedBy,
+      createdAt: row.createdAt.toISOString(),
+      updatedAt: row.updatedAt.toISOString(),
     }));
   }
 
   async upsertMonthlyPay(
     entry: EmployeeMonthlyPay,
   ): Promise<EmployeeMonthlyPay> {
+    const basicPay = entry.basicPay ?? 0;
+    const daPay = entry.daPay ?? 0;
+    const hraPay = entry.hraPay ?? 0;
+    const bonusPay = entry.bonusPay ?? 0;
+    const otherAllowancePay = entry.otherAllowancePay ?? 0;
+    const totalSalary =
+      entry.totalSalary ??
+      basicPay + daPay + hraPay + bonusPay + otherAllowancePay + entry.arrears;
+    const fy = entry.financialYear ?? '2026-27';
     await this.database
       .insert(monthlyPays)
       .values({
-        ...entry,
+        id: entry.id,
+        unitId: entry.unitId,
+        period: entry.period,
+        financialYear: fy,
+        employeeId: entry.employeeId,
+        basicPay,
+        daPay,
+        hraPay,
+        bonusPay,
+        otherAllowancePay,
+        totalSalary,
+        grossPay: entry.grossPay,
+        ptLiablePay: entry.ptLiablePay,
+        arrears: entry.arrears,
+        lopDays: entry.lopDays,
+        totalDaysInMonth: entry.totalDaysInMonth,
+        exemptionCode: entry.exemptionCode,
         exemptionDocRef: entry.exemptionDocRef ?? null,
+        computedPt: entry.computedPt,
+        ruleVersionUsed: entry.ruleVersionUsed,
+        calculationTrace: entry.calculationTrace,
+        createdBy: entry.createdBy ?? 'system',
+        updatedBy: entry.updatedBy ?? entry.createdBy ?? 'system',
       })
       .onConflictDoUpdate({
         target: [
@@ -260,6 +319,13 @@ export class EmployeePersistenceService {
           monthlyPays.employeeId,
         ],
         set: {
+          financialYear: fy,
+          basicPay,
+          daPay,
+          hraPay,
+          bonusPay,
+          otherAllowancePay,
+          totalSalary,
           grossPay: entry.grossPay,
           ptLiablePay: entry.ptLiablePay,
           arrears: entry.arrears,
@@ -270,6 +336,7 @@ export class EmployeePersistenceService {
           computedPt: entry.computedPt,
           ruleVersionUsed: entry.ruleVersionUsed,
           calculationTrace: entry.calculationTrace,
+          updatedBy: entry.updatedBy ?? entry.createdBy ?? 'system',
           updatedAt: new Date(),
         },
       });
@@ -289,7 +356,14 @@ export class EmployeePersistenceService {
       id: row.id,
       unitId: row.unitId,
       period: row.period,
+      financialYear: row.financialYear,
       employeeId: row.employeeId,
+      basicPay: row.basicPay,
+      daPay: row.daPay,
+      hraPay: row.hraPay,
+      bonusPay: row.bonusPay,
+      otherAllowancePay: row.otherAllowancePay,
+      totalSalary: row.totalSalary,
       grossPay: row.grossPay,
       ptLiablePay: row.ptLiablePay,
       arrears: row.arrears,
@@ -300,6 +374,10 @@ export class EmployeePersistenceService {
       computedPt: row.computedPt,
       ruleVersionUsed: row.ruleVersionUsed,
       calculationTrace: row.calculationTrace,
+      createdBy: row.createdBy,
+      updatedBy: row.updatedBy,
+      createdAt: row.createdAt.toISOString(),
+      updatedAt: row.updatedAt.toISOString(),
     };
   }
 }

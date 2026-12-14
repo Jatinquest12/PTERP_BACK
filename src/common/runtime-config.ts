@@ -25,12 +25,25 @@ export function getDeploymentEnvironment(): DeploymentEnvironment {
   return process.env.NODE_ENV === 'production' ? 'production' : 'development';
 }
 
+export function isDemoModeEnabled(): boolean {
+  const environment = getDeploymentEnvironment();
+  if (environment === 'production') return false;
+  if (process.env.NODE_ENV === 'production' && environment !== 'staging') {
+    return false;
+  }
+  return (
+    process.env.DEMO_MODE === 'true' ||
+    process.env.PTERP_DEMO_AUTH_ENABLED === 'true'
+  );
+}
+
 export function isSimulationEnabled(): boolean {
   const environment = getDeploymentEnvironment();
   return (
     environment === 'test' ||
     ((environment === 'staging' || environment === 'development') &&
-      process.env.PTERP_SIMULATION_MODE === 'true')
+      (process.env.PTERP_SIMULATION_MODE === 'true' ||
+        process.env.DEMO_MODE === 'true'))
   );
 }
 

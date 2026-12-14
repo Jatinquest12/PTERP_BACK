@@ -123,6 +123,72 @@ function moneyInRupees(paise: number): number {
   return paise / 100;
 }
 
+function isTotalLabel(value: string): boolean {
+  return /^(grand\s+)?total\b/i.test(value.trim());
+}
+
+function parseOptionalSummaryAmount(value: string): number | null {
+  const normalized = value.replace(/[₹,\s]/g, '');
+  if (!/^\d+(?:\.\d{1,2})?$/.test(normalized)) return null;
+  return Number(normalized);
+}
+
+export function extractPtStatementMetadata(csvText: string): {
+  unitName?: string;
+  projectName?: string;
+  period?: string;
+} {
+  const rows = parseCsv(csvText.replace(/^\uFEFF/, ''));
+  const headerRowIndex = rows.findIndex((row) => {
+    const headers = row.map(normalizeHeader);
+    return headers.some(isNameHeader) && headers.some(isPtHeader);
+  });
+  const preambleLines = rows
+    .slice(0, headerRowIndex >= 0 ? headerRowIndex : Math.min(rows.length, 5))
+    .flatMap((row) => row.join(' ').split(/\r?\n/))
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  let unitName: string | undefined;
+  let projectName: string | undefined;
+  let period: string | undefined;
+
+  const months: Record<string, string> = {
+    january: '01',
+    february: '02',
+    march: '03',
+    april: '04',
+    may: '05',
+    june: '06',
+    july: '07',
+    august: '08',
+    september: '09',
+    october: '10',
+    november: '11',
+    december: '12',
+  };
+
+  for (const line of preambleLines) {
+    const monthMatch = line.match(
+      /\b(january|february|march|april|may|june|july|august|september|october|november|december)\s+(20\d{2})\b/i,
+    );
+    if (monthMatch && !period) {
+      const monthNum = months[monthMatch[1].toLowerCase()];
+      if (monthNum) period = `${monthMatch[2]}-${monthNum}`;
+    } else if (!unitName && !/professional tax/i.test(line)) {
+      unitName = line;
+    } else if (!projectName && !/professional tax/i.test(line)) {
+      projectName = line;
+    }
+  }
+
+  return {
+    ...(unitName ? { unitName } : {}),
+    ...(projectName ? { projectName } : {}),
+    ...(period ? { period } : {}),
+  };
+}
+
 export function parsePtStatementCsv(csvText: string): ParsedPtStatement {
   const rows = parseCsv(csvText.replace(/^\uFEFF/, ''));
   if (rows.length < 2) {
@@ -166,15 +232,44 @@ export function parsePtStatementCsv(csvText: string): ParsedPtStatement {
     const row = rows[index];
     const read = (columnIndex: number) =>
       columnIndex >= 0 ? (row[columnIndex] ?? '').trim() : '';
+    const serialNoRaw = read(columns.serialNo);
     const name = read(columns.name);
+    const designation = read(columns.designation);
     const rowNumber = index + 1;
-    if (['total', 'grand total'].includes(name.toLowerCase())) continue;
+    if (
+      isTotalLabel(name) ||
+      isTotalLabel(serialNoRaw) ||
+      isTotalLabel(designation)
+    ) {
+      continue;
+    }
+
+    const isTrailingRow = index === rows.length - 1;
     if (!name) {
+      const nonEmptyCells = row.map((cell) => cell.trim()).filter(Boolean);
+      const ptCandidate = parseOptionalSummaryAmount(read(columns.pt));
+      const singleCellSummary =
+        nonEmptyCells.length === 1
+          ? parseOptionalSummaryAmount(nonEmptyCells[0])
+          : null;
+      if (
+        isTrailingRow &&
+        employees.length > 0 &&
+        !serialNoRaw &&
+        !designation &&
+        !read(columns.payableDays) &&
+        !read(columns.wages) &&
+        ((ptCandidate !== null &&
+          Math.round(ptCandidate * 100) === totalPtPaise) ||
+          (singleCellSummary !== null &&
+            Math.round(singleCellSummary * 100) === totalPtPaise))
+      ) {
+        continue;
+      }
       errors.push({ rowNumber, message: 'Employee name is required.' });
       continue;
     }
 
-    const designation = read(columns.designation);
     if (name.length > 160 || designation.length > 120) {
       errors.push({
         rowNumber,
@@ -187,13 +282,15 @@ export function parsePtStatementCsv(csvText: string): ParsedPtStatement {
     let wages: number | undefined;
     let pt: number;
     try {
+      const payableDaysRaw = read(columns.payableDays);
+      const wagesRaw = read(columns.wages);
       payableDays =
-        columns.payableDays >= 0
-          ? parsePayableDays(read(columns.payableDays), rowNumber)
+        columns.payableDays >= 0 && payableDaysRaw !== ''
+          ? parsePayableDays(payableDaysRaw, rowNumber)
           : undefined;
       wages =
-        columns.wages >= 0
-          ? parseMoney(read(columns.wages), 'wages', rowNumber)
+        columns.wages >= 0 && wagesRaw !== ''
+          ? parseMoney(wagesRaw, 'wages', rowNumber)
           : undefined;
       pt = parseMoney(read(columns.pt), 'PT', rowNumber);
     } catch (error) {

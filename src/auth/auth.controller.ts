@@ -3,13 +3,19 @@ import {
   Controller,
   Get,
   Param,
+  Patch,
   Post,
   Req,
   UseGuards,
 } from '@nestjs/common';
 import { AllowRoles, SessionAuthGuard } from '../common/auth.guard.js';
 import type { RequestWithAuth } from '../common/auth.guard.js';
-import type { AssociateAuthorisation, UnitSubRole } from '../common/types.js';
+import type {
+  AssociateAuthorisation,
+  DepartmentCode,
+  UnitPermission,
+  UnitSubRole,
+} from '../common/types.js';
 import { AuthPersistenceService } from './auth-persistence.service.js';
 import { AuthService } from './auth.service.js';
 
@@ -108,6 +114,12 @@ export class AuthController {
   }
 
   @UseGuards(SessionAuthGuard)
+  @Get('unit-permissions-catalog')
+  getUnitPermissionsCatalog() {
+    return this.authService.getUnitPermissionsCatalog();
+  }
+
+  @UseGuards(SessionAuthGuard)
   @Post('sub-users')
   createSubUser(
     @Req() req: RequestWithAuth,
@@ -119,9 +131,51 @@ export class AuthController {
       mobile: string;
       subRole: UnitSubRole;
       designation: string;
+      department?: DepartmentCode;
+      permissions?: UnitPermission[];
+      password?: string;
     },
   ) {
     return this.authService.createSubUser(req.auth!, body);
+  }
+
+  @UseGuards(SessionAuthGuard)
+  @Patch('sub-users/:userId')
+  updateSubUser(
+    @Req() req: RequestWithAuth,
+    @Param('userId') userId: string,
+    @Body()
+    body: {
+      fullName?: string;
+      email?: string;
+      mobile?: string;
+      designation?: string;
+      subRole?: UnitSubRole;
+      department?: DepartmentCode;
+      permissions?: UnitPermission[];
+    },
+  ) {
+    return this.authService.updateSubUser(req.auth!, userId, body);
+  }
+
+  @UseGuards(SessionAuthGuard)
+  @Post('sub-users/:userId/status')
+  setSubUserStatus(
+    @Req() req: RequestWithAuth,
+    @Param('userId') userId: string,
+    @Body() body: { active: boolean },
+  ) {
+    return this.authService.setSubUserStatus(req.auth!, userId, Boolean(body.active));
+  }
+
+  @UseGuards(SessionAuthGuard)
+  @Post('sub-users/:userId/reset-password')
+  resetSubUserPassword(
+    @Req() req: RequestWithAuth,
+    @Param('userId') userId: string,
+    @Body() body: { newPassword?: string },
+  ) {
+    return this.authService.resetSubUserPassword(req.auth!, userId, body.newPassword);
   }
 
   @UseGuards(SessionAuthGuard)
