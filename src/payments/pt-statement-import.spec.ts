@@ -44,6 +44,32 @@ describe('parsePtStatementCsv', () => {
     expect(parsed.totalPt).toBe(200);
   });
 
+  it('extracts names and PT Amount when optional employee columns are absent', () => {
+    const parsed = parsePtStatementCsv(
+      'Employee Name,Professional Tax Amount\n"Yadav, Employee",₹ 200\nSecond Employee,0',
+    );
+
+    expect(parsed).toEqual({
+      employees: [
+        {
+          serialNo: '1',
+          name: 'Yadav, Employee',
+          pt: 200,
+        },
+        {
+          serialNo: '2',
+          name: 'Second Employee',
+          pt: 0,
+        },
+      ],
+      employeeCount: 2,
+      totalPt: 200,
+    });
+    expect(
+      parsePtStatementCsv('Name,PT Amount\nEmployee,100').totalPt,
+    ).toBe(100);
+  });
+
   it('rejects malformed or incomplete employee rows instead of partially importing', () => {
     expect(() =>
       parsePtStatementCsv(
@@ -52,7 +78,7 @@ describe('parsePtStatementCsv', () => {
     ).toThrow('CSV row 2: wages must be a non-negative amount');
 
     expect(() =>
-      parsePtStatementCsv('Name,Wages,PT\nEmployee,12000,200'),
-    ).toThrow('CSV is missing required columns');
+      parsePtStatementCsv('Name,Wages,Other\nEmployee,12000,200'),
+    ).toThrow('CSV headers must include an employee name column');
   });
 });

@@ -3,16 +3,16 @@ import { BadRequestException } from '@nestjs/common';
 export interface PtStatementLine {
   serialNo: string;
   name: string;
-  designation: string;
-  payableDays: number;
-  wages: number;
+  designation?: string;
+  payableDays?: number;
+  wages?: number;
   pt: number;
 }
 
 export interface ParsedPtStatement {
   employees: PtStatementLine[];
   employeeCount: number;
-  totalWages: number;
+  totalWages?: number;
   totalPt: number;
 }
 
@@ -69,6 +69,31 @@ function normalizeHeader(value: string): string {
     .replace(/[^a-z0-9]/g, '');
 }
 
+function isNameHeader(header: string): boolean {
+  return [
+    'name',
+    'employeename',
+    'nameofemployee',
+    'nameofworkman',
+  ].includes(header);
+}
+
+function isPtHeader(header: string): boolean {
+  return [
+    'pt',
+    'ptamount',
+    'ptdeducted',
+    'professionaltax',
+    'professionaltaxamount',
+    'professionaltaxpt',
+    'professionaltaxdeducted',
+    'professiontax',
+    'professiontaxamount',
+    'proftax',
+    'proftaxamount',
+  ].includes(header);
+}
+
 function parseMoney(value: string, label: string, rowNumber: number): number {
   const normalized = value.replace(/[₹,\s]/g, '');
   if (!/^\d+(?:\.\d{1,2})?$/.test(normalized)) {
@@ -111,16 +136,12 @@ export function parsePtStatementCsv(csvText: string): ParsedPtStatement {
   const headerRowIndex = rows.findIndex((row) => {
     const headers = row.map(normalizeHeader);
     return (
-      headers.some((header) => ['name', 'employeename'].includes(header)) &&
-      headers.some((header) => ['wages', 'grosswages'].includes(header)) &&
-      headers.some((header) =>
-        ['pt', 'professionaltax', 'professionaltaxamount'].includes(header),
-      )
+      headers.some(isNameHeader) && headers.some(isPtHeader)
     );
   });
   if (headerRowIndex < 0) {
     throw new BadRequestException(
-      'CSV headers must include Name, Designation, Payable days, Wages, and PT.',
+      'CSV headers must include an employee name column and a PT or professional tax amount column.',
     );
   }
 
@@ -129,20 +150,12 @@ export function parsePtStatementCsv(csvText: string): ParsedPtStatement {
     headers.findIndex((header) => aliases.includes(header));
   const columns = {
     serialNo: column(['srno', 'sno', 'serialno', 'serialnumber']),
-    name: column(['name', 'employeename']),
+    name: headers.findIndex(isNameHeader),
     designation: column(['designation']),
     payableDays: column(['payabledays', 'dayspayable']),
     wages: column(['wages', 'grosswages']),
-    pt: column(['pt', 'professionaltax', 'professionaltaxamount']),
+    pt: headers.findIndex(isPtHeader),
   };
-  const missing = (
-    ['name', 'designation', 'payableDays', 'wages', 'pt'] as const
-  ).filter((key) => columns[key] < 0);
-  if (missing.length > 0) {
-    throw new BadRequestException(
-      `CSV is missing required columns: ${missing.join(', ')}.`,
-    );
-  }
 
   const employees: PtStatementLine[] = [];
   let totalWagesPaise = 0;
@@ -162,13 +175,16 @@ export function parsePtStatementCsv(csvText: string): ParsedPtStatement {
       );
     }
 
-    const payableDays = parsePayableDays(
-      read(columns.payableDays),
-      rowNumber,
-    );
-    const wages = parseMoney(read(columns.wages), 'wages', rowNumber);
+    const payableDays =
+      columns.payableDays >= 0
+        ? parsePayableDays(read(columns.payableDays), rowNumber)
+        : undefined;
+    const wages =
+      columns.wages >= 0
+        ? parseMoney(read(columns.wages), 'wages', rowNumber)
+        : undefined;
     const pt = parseMoney(read(columns.pt), 'PT', rowNumber);
-    const wagesPaise = Math.round(wages * 100);
+    const wagesPaise = Math.round((wages ?? 0) * 100);
     const ptPaise = Math.round(pt * 100);
     totalWagesPaise += wagesPaise;
     totalPtPaise += ptPaise;
@@ -182,9 +198,9 @@ export function parsePtStatementCsv(csvText: string): ParsedPtStatement {
     employees.push({
       serialNo: read(columns.serialNo) || String(employees.length + 1),
       name,
-      designation,
-      payableDays,
-      wages,
+      ...(designation ? { designation } : {}),
+      ...(payableDays !== undefined ? { payableDays } : {}),
+      ...(wages !== undefined ? { wages } : {}),
       pt,
     });
   }
@@ -196,7 +212,9 @@ export function parsePtStatementCsv(csvText: string): ParsedPtStatement {
   return {
     employees,
     employeeCount: employees.length,
-    totalWages: moneyInRupees(totalWagesPaise),
+    ...(columns.wages >= 0
+      ? { totalWages: moneyInRupees(totalWagesPaise) }
+      : {}),
     totalPt: moneyInRupees(totalPtPaise),
   };
 }

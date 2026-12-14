@@ -98,6 +98,10 @@ describe('PaymentsService PT statement workflow', () => {
       totalWages: 30384,
       totalPt: 200,
       status: 'READY',
+      employeePreview: [
+        { name: 'Example Employee', professionalTax: 200 },
+        { name: 'Second Employee', professionalTax: 0 },
+      ],
     });
 
     const challan = await service.createChallanFromPtStatement(

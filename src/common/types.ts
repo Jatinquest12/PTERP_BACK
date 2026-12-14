@@ -417,7 +417,7 @@ export interface PtStatementRecord {
   period: string;
   sourceFileName: string;
   employeeCount: number;
-  totalWages: number;
+  totalWages?: number;
   totalPt: number;
   fileSha256: string;
   status: 'READY' | 'CHALLAN_CREATED' | 'PAID';

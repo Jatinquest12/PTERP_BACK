@@ -41,6 +41,13 @@ interface PtStatementUploadFile {
   originalname: string;
 }
 
+export interface PtStatementImportResult extends PtStatementRecord {
+  employeePreview: Array<{ name: string; professionalTax: number }>;
+  previewTruncated: boolean;
+}
+
+const PT_STATEMENT_PREVIEW_LIMIT = 100;
+
 function normalizeUnitName(value: string): string {
   return value
     .normalize('NFKC')
@@ -146,7 +153,7 @@ export class PaymentsService {
     auth: AuthenticatedContext,
     body: PtStatementUpload,
     file: PtStatementUploadFile | undefined,
-  ): Promise<PtStatementRecord> {
+  ): Promise<PtStatementImportResult> {
     if (!file?.buffer?.length) {
       throw new BadRequestException('Choose a non-empty CSV file to upload.');
     }
@@ -191,6 +198,13 @@ export class PaymentsService {
       throw new BadRequestException('CSV file must use UTF-8 encoding.');
     }
     const parsed = parsePtStatementCsv(csvText);
+    const withPreview = (statement: PtStatementRecord): PtStatementImportResult => ({
+      ...statement,
+      employeePreview: parsed.employees
+        .slice(0, PT_STATEMENT_PREVIEW_LIMIT)
+        .map(({ name, pt }) => ({ name, professionalTax: pt })),
+      previewTruncated: parsed.employeeCount > PT_STATEMENT_PREVIEW_LIMIT,
+    });
     const fileSha256 = createHash('sha256')
       .update(file.buffer)
       .digest('hex');
@@ -204,7 +218,7 @@ export class PaymentsService {
     );
     if (existingStatement) {
       if (existingStatement.fileSha256 === fileSha256) {
-        return existingStatement;
+        return withPreview(existingStatement);
       }
       throw new ConflictException(
         `A PT statement already exists for ${unit.name} for ${period}.`,
@@ -261,7 +275,7 @@ export class PaymentsService {
       entityId: statement.id,
       summary: `Imported ${statement.employeeCount} employee PT rows for ${unit.name}, ${period}; PT total ₹${statement.totalPt}`,
     });
-    return statement;
+    return withPreview(statement);
   }
 
   async createChallanFromPtStatement(
@@ -652,7 +666,9 @@ export class PaymentsService {
         'Simulated PT receipt',
         `Period ${challan.period}`,
         `Employees ${challan.employeeCount ?? 0}`,
-        `Wages ₹${challan.totalWages ?? 0}`,
+        challan.totalWages !== undefined
+          ? `Wages ₹${challan.totalWages}`
+          : undefined,
         `PT ₹${challan.taxAmount}`,
         `Total ₹${challan.totalAmount}`,
         challan.projectName ? `Project ${challan.projectName}` : undefined,

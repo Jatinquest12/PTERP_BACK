@@ -223,10 +223,12 @@ payments, e-sign, and treasury reconciliation remain unconfigured external integ
 
 Accounts Officers can upload a monthly employee worksheet as a UTF-8 CSV from the
 Payments workspace. Export the employee sheet (not the workbook's title sheet) with
-these columns: `Sr. No.`, `Name`, `Designation`, `Payable days`, `Wages`, and `PT`.
-The importer validates each row and totals the provided `Wages` and `PT` columns; it
-does not recalculate tax or retain employee-level rows. `.xlsx` uploads are not
-supported. Uploads are limited to 5 MB and 5,000 employees.
+at least `Name` (or `Employee Name`) and `PT` (or `PT Amount` / `Professional Tax
+Amount`). `Sr. No.`, `Designation`, `Payable days`, and `Wages` are optional; when
+provided, wages are validated and totaled. The importer does not recalculate tax or
+retain employee-level rows. The upload response temporarily previews up to 100 names
+and PT amounts for the uploader; only statement totals are persisted. `.xlsx` uploads
+are not supported. Uploads are limited to 5 MB and 5,000 employees.
 
 The uploader must select an existing active registered unit, enter the unit name shown
 in the source report, and select the PT month (`YYYY-MM`). The name must match the
