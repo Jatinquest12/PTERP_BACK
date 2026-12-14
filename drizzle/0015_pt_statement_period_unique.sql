@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX "workflow_records_pt_statement_unit_period_uq" ON "workflow_records" USING btree ("unit_id",("payload"->>'period')) WHERE "workflow_records"."entity_type" = 'PT_STATEMENT';

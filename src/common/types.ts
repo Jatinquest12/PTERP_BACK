@@ -382,6 +382,10 @@ export interface ChallanRecord {
   unitId: string;
   unitName: string;
   returnId?: string;
+  ptStatementId?: string;
+  projectName?: string;
+  employeeCount?: number;
+  totalWages?: number;
   period: string;
   challanHeadCode: string;
   taxAmount: number;
@@ -403,6 +407,24 @@ export interface ChallanRecord {
   createdBy: string;
   createdAt: string;
   paidAt?: string;
+}
+
+export interface PtStatementRecord {
+  id: string;
+  unitId: string;
+  unitName: string;
+  projectName?: string;
+  period: string;
+  sourceFileName: string;
+  employeeCount: number;
+  totalWages: number;
+  totalPt: number;
+  fileSha256: string;
+  status: 'READY' | 'CHALLAN_CREATED' | 'PAID';
+  challanId?: string;
+  receiptNo?: string;
+  uploadedBy: string;
+  uploadedAt: string;
 }
 
 export interface PaymentException {
@@ -686,6 +708,7 @@ export interface DatabaseState {
   employees: EmployeeRecord[];
   monthlyPays: EmployeeMonthlyPay[];
   returns: PtReturnRecord[];
+  ptStatements: PtStatementRecord[];
   challans: ChallanRecord[];
   paymentExceptions: PaymentException[];
   demands: DemandRecord[];

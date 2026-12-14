@@ -11,6 +11,7 @@ import { schema, workflowRecords } from './schema.js';
 
 export type WorkflowEntityType =
   | 'PT_RETURN'
+  | 'PT_STATEMENT'
   | 'CERTIFICATE'
   | 'CHALLAN'
   | 'PAYMENT_EXCEPTION'

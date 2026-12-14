@@ -1,6 +1,7 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
@@ -14,6 +15,7 @@ import type {
   ChallanRecord,
   DemandRecord,
   PaymentException,
+  PtStatementRecord,
   CertificateRecord,
 } from '../common/types.js';
 import {
@@ -25,6 +27,33 @@ import { GidcMasterPersistenceService } from '../database/gidc-master-persistenc
 import { RegistrationPersistenceService } from '../registrations/registration-persistence.service.js';
 import { assertProductionDependencies } from '../common/production-readiness.js';
 import { requireSimulationEnabled } from '../common/runtime-config.js';
+import { parsePtStatementCsv } from './pt-statement-import.js';
+
+interface PtStatementUpload {
+  unitId: string;
+  unitName: string;
+  period: string;
+  projectName?: string;
+}
+
+interface PtStatementUploadFile {
+  buffer: Buffer;
+  originalname: string;
+}
+
+function normalizeUnitName(value: string): string {
+  return value
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/&/g, 'and')
+    .replace(/[^a-z0-9]/g, '');
+}
+
+function assertPtPeriod(period: string): void {
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period)) {
+    throw new BadRequestException('PT period must use YYYY-MM format.');
+  }
+}
 
 @Injectable()
 export class PaymentsService {
@@ -86,6 +115,231 @@ export class PaymentsService {
     return list;
   }
 
+  async listPtStatements(auth: AuthenticatedContext): Promise<PtStatementRecord[]> {
+    const list = await this.listWorkflow(
+      'PT_STATEMENT',
+      this.storage.db.ptStatements,
+    );
+    if (auth.effectiveRole === 'UNIT') {
+      return list.filter((statement) => statement.unitId === auth.user.unitId);
+    }
+    if (auth.effectiveRole === 'ASSOCIATE') {
+      return list.filter((statement) =>
+        auth.authorisedUnitIds.includes(statement.unitId),
+      );
+    }
+    if (auth.effectiveRole === 'PT_OFFICER') {
+      const units = this.masterPersistence
+        ? await this.masterPersistence.listUnits()
+        : this.storage.db.units;
+      const allowedUnitIds = new Set(
+        units
+          .filter((unit) => unit.jurisdictionId === auth.user.jurisdictionId)
+          .map((unit) => unit.id),
+      );
+      return list.filter((statement) => allowedUnitIds.has(statement.unitId));
+    }
+    return list;
+  }
+
+  async importPtStatement(
+    auth: AuthenticatedContext,
+    body: PtStatementUpload,
+    file: PtStatementUploadFile | undefined,
+  ): Promise<PtStatementRecord> {
+    if (!file?.buffer?.length) {
+      throw new BadRequestException('Choose a non-empty CSV file to upload.');
+    }
+    if (!body?.unitId?.trim()) {
+      throw new BadRequestException('Select a registered unit.');
+    }
+    if (!body.unitName?.trim()) {
+      throw new BadRequestException(
+        'Enter the unit name shown in the source report.',
+      );
+    }
+    const unitId = body.unitId.trim();
+    this.assertPtStatementUnitAccess(auth, unitId);
+
+    const unit = this.masterPersistence
+      ? await this.masterPersistence.findUnit(unitId)
+      : this.storage.db.units.find((candidate) => candidate.id === unitId);
+    if (!unit) throw new NotFoundException('Registered unit not found.');
+    if (unit.status !== 'ACTIVE') {
+      throw new BadRequestException(
+        'PT statements can only be uploaded for an active registered unit.',
+      );
+    }
+    if (normalizeUnitName(body.unitName) !== normalizeUnitName(unit.name)) {
+      throw new BadRequestException(
+        `Report unit "${body.unitName.trim()}" does not match selected registered unit "${unit.name}".`,
+      );
+    }
+
+    const period = body.period?.trim();
+    if (!period) throw new BadRequestException('Select the PT month.');
+    assertPtPeriod(period);
+    const projectName = body.projectName?.trim() || undefined;
+    if (projectName && projectName.length > 160) {
+      throw new BadRequestException('Project name is too long.');
+    }
+
+    let csvText: string;
+    try {
+      csvText = new TextDecoder('utf-8', { fatal: true }).decode(file.buffer);
+    } catch {
+      throw new BadRequestException('CSV file must use UTF-8 encoding.');
+    }
+    const parsed = parsePtStatementCsv(csvText);
+    const fileSha256 = createHash('sha256')
+      .update(file.buffer)
+      .digest('hex');
+    const statements = await this.listWorkflow(
+      'PT_STATEMENT',
+      this.storage.db.ptStatements,
+    );
+    const existingStatement = statements.find(
+      (statement) =>
+        statement.unitId === unitId && statement.period === period,
+    );
+    if (existingStatement) {
+      if (existingStatement.fileSha256 === fileSha256) {
+        return existingStatement;
+      }
+      throw new ConflictException(
+        `A PT statement already exists for ${unit.name} for ${period}.`,
+      );
+    }
+
+    const fileName = file.originalname
+      .replace(/[\\/\u0000-\u001f]/g, '')
+      .trim()
+      .slice(0, 120);
+    const statement: PtStatementRecord = {
+      id: `PTST-${randomUUID()}`,
+      unitId,
+      unitName: unit.name,
+      projectName,
+      period,
+      sourceFileName: fileName || 'pt-statement.csv',
+      employeeCount: parsed.employeeCount,
+      totalWages: parsed.totalWages,
+      totalPt: parsed.totalPt,
+      fileSha256,
+      status: 'READY',
+      uploadedBy: auth.user.id,
+      uploadedAt: new Date().toISOString(),
+    };
+
+    try {
+      if (this.workflowPersistence) {
+        await this.workflowPersistence.insert('PT_STATEMENT', statement);
+      } else {
+        this.storage.db.ptStatements.unshift(statement);
+        this.storage.save();
+      }
+    } catch (error) {
+      if (
+        typeof error === 'object' &&
+        error !== null &&
+        'code' in error &&
+        error.code === '23505'
+      ) {
+        throw new ConflictException(
+          `A PT statement already exists for ${unit.name} for ${period}.`,
+        );
+      }
+      throw error;
+    }
+
+    await this.audit.log({
+      actorId: auth.user.id,
+      actorName: auth.user.fullName,
+      actorRole: auth.user.role,
+      action: 'PT_STATEMENT_IMPORTED',
+      entityType: 'PT_STATEMENT',
+      entityId: statement.id,
+      summary: `Imported ${statement.employeeCount} employee PT rows for ${unit.name}, ${period}; PT total ₹${statement.totalPt}`,
+    });
+    return statement;
+  }
+
+  async createChallanFromPtStatement(
+    auth: AuthenticatedContext,
+    statementId: string,
+  ): Promise<ChallanRecord> {
+    const statement = await this.findWorkflow<PtStatementRecord>(
+      'PT_STATEMENT',
+      statementId,
+      this.storage.db.ptStatements,
+    );
+    if (!statement) throw new NotFoundException('PT statement not found.');
+    this.assertPtStatementUnitAccess(auth, statement.unitId);
+    if (statement.challanId) {
+      const existing = await this.findWorkflow<ChallanRecord>(
+        'CHALLAN',
+        statement.challanId,
+        this.storage.db.challans,
+      );
+      if (existing) return existing;
+    }
+    if (statement.status !== 'READY') {
+      throw new ConflictException(
+        'A challan has already been created for this PT statement.',
+      );
+    }
+    if (statement.totalPt <= 0) {
+      throw new BadRequestException(
+        'The uploaded PT total is zero; no payment challan can be generated.',
+      );
+    }
+
+    const challan = await this.generateChallan(
+      auth,
+      {
+        unitId: statement.unitId,
+        period: statement.period,
+        taxAmount: statement.totalPt,
+      },
+      statement,
+    );
+    statement.status = 'CHALLAN_CREATED';
+    statement.challanId = challan.id;
+    await this.saveWorkflow('PT_STATEMENT', statement);
+    await this.audit.log({
+      actorId: auth.user.id,
+      actorName: auth.user.fullName,
+      actorRole: auth.user.role,
+      action: 'PT_STATEMENT_CHALLAN_CREATED',
+      entityType: 'PT_STATEMENT',
+      entityId: statement.id,
+      summary: `Generated challan ${challan.challanNo} for imported PT statement ${statement.id}`,
+    });
+    return challan;
+  }
+
+  private assertPtStatementUnitAccess(
+    auth: AuthenticatedContext,
+    unitId: string,
+  ): void {
+    if (auth.effectiveRole === 'UNIT' && auth.user.unitId !== unitId) {
+      throw new ForbiddenException('Access limited to own unit.');
+    }
+    if (
+      auth.effectiveRole === 'ASSOCIATE' &&
+      !auth.authorisedUnitIds.includes(unitId)
+    ) {
+      throw new ForbiddenException('Associate not authorised for this unit.');
+    }
+    if (
+      !['UNIT', 'ASSOCIATE', 'ACCOUNTS_OFFICER'].includes(auth.effectiveRole)
+    ) {
+      throw new ForbiddenException(
+        'This role cannot upload or create a PT statement challan.',
+      );
+    }
+  }
+
   listExceptions() {
     return this.listWorkflow('PAYMENT_EXCEPTION', this.storage.db.paymentExceptions);
   }
@@ -115,9 +369,12 @@ export class PaymentsService {
       penalty?: number;
       demandId?: string;
     },
+    ptStatement?: PtStatementRecord,
   ): Promise<ChallanRecord> {
     const unitId = body.unitId ?? auth.user.unitId;
     if (!unitId) throw new BadRequestException('unitId is required');
+    assertPtPeriod(body.period);
+    this.assertPtStatementUnitAccess(auth, unitId);
     const unit = this.masterPersistence
       ? await this.masterPersistence.findUnit(unitId).catch((error: unknown) => {
           if (error instanceof NotFoundException) return undefined;
@@ -125,6 +382,21 @@ export class PaymentsService {
         })
       : this.storage.db.units.find((u) => u.id === unitId);
     if (!unit) throw new NotFoundException('Unit not found');
+    if (unit.status !== 'ACTIVE') {
+      throw new BadRequestException('Unit must be active to create a challan.');
+    }
+
+    const amounts = [
+      body.taxAmount,
+      body.lateFee ?? 0,
+      body.interest ?? 0,
+      body.penalty ?? 0,
+    ];
+    if (amounts.some((amount) => !Number.isFinite(amount) || amount < 0)) {
+      throw new BadRequestException(
+        'Challan amounts must be finite, non-negative numbers.',
+      );
+    }
 
     const totalAmount =
       Math.max(0, body.taxAmount) +
@@ -137,15 +409,32 @@ export class PaymentsService {
     }
 
     const challans = await this.listWorkflow('CHALLAN', this.storage.db.challans);
-    const challanNo = `CHL-${body.period.replace('-', '')}-${String(
-      challans.length + 201,
-    ).padStart(4, '0')}`;
+    const challanId = ptStatement
+      ? `CHL-PT-${ptStatement.id}`
+      : `CHL-${randomUUID()}`;
+    const existing = ptStatement
+      ? await this.findWorkflow<ChallanRecord>(
+          'CHALLAN',
+          challanId,
+          this.storage.db.challans,
+        )
+      : undefined;
+    if (existing) return existing;
+    const challanNo = ptStatement
+      ? `CHL-${body.period.replace('-', '')}-${ptStatement.id.slice(-8).toUpperCase()}`
+      : `CHL-${body.period.replace('-', '')}-${String(
+          challans.length + 201,
+        ).padStart(4, '0')}`;
 
     const challan: ChallanRecord = {
-      id: `CHL-${randomUUID()}`,
+      id: challanId,
       challanNo,
       unitId: unit.id,
       unitName: unit.name,
+      ptStatementId: ptStatement?.id,
+      projectName: ptStatement?.projectName,
+      employeeCount: ptStatement?.employeeCount,
+      totalWages: ptStatement?.totalWages,
       period: body.period,
       challanHeadCode: '0028-00-107-01',
       taxAmount: body.taxAmount,
@@ -162,7 +451,19 @@ export class PaymentsService {
     };
 
     if (this.workflowPersistence) {
-      await this.workflowPersistence.insert('CHALLAN', challan);
+      try {
+        await this.workflowPersistence.insert('CHALLAN', challan);
+      } catch (error) {
+        if (ptStatement && error instanceof ConflictException) {
+          const created = await this.findWorkflow<ChallanRecord>(
+            'CHALLAN',
+            challanId,
+            this.storage.db.challans,
+          );
+          if (created) return created;
+        }
+        throw error;
+      }
     } else {
       this.storage.db.challans.unshift(challan);
       this.storage.save();
@@ -202,6 +503,12 @@ export class PaymentsService {
 
     if (auth.effectiveRole === 'UNIT' && challan.unitId !== auth.user.unitId) {
       throw new ForbiddenException('Not permitted for this unit');
+    }
+    if (
+      auth.effectiveRole === 'ASSOCIATE' &&
+      !auth.authorisedUnitIds.includes(challan.unitId)
+    ) {
+      throw new ForbiddenException('Associate not authorised for this unit');
     }
 
     // PY-04: Prevent double posting
@@ -341,7 +648,18 @@ export class PaymentsService {
       status: 'VALID',
       simulationStatus: 'SIMULATED',
       qrToken,
-      payloadSummary: `PT Payment Receipt | ₹${challan.totalAmount} | Ref ${gatewayRef}`,
+      payloadSummary: [
+        'Simulated PT receipt',
+        `Period ${challan.period}`,
+        `Employees ${challan.employeeCount ?? 0}`,
+        `Wages ₹${challan.totalWages ?? 0}`,
+        `PT ₹${challan.taxAmount}`,
+        `Total ₹${challan.totalAmount}`,
+        challan.projectName ? `Project ${challan.projectName}` : undefined,
+        `Ref ${gatewayRef}`,
+      ]
+        .filter(Boolean)
+        .join(' | '),
     };
 
     if (this.workflowPersistence) {
@@ -354,6 +672,18 @@ export class PaymentsService {
     } else {
       this.storage.db.certificates.unshift(receipt);
       this.storage.save();
+    }
+    if (challan.ptStatementId) {
+      const statement = await this.findWorkflow<PtStatementRecord>(
+        'PT_STATEMENT',
+        challan.ptStatementId,
+        this.storage.db.ptStatements,
+      );
+      if (statement) {
+        statement.status = 'PAID';
+        statement.receiptNo = receiptNo;
+        await this.saveWorkflow('PT_STATEMENT', statement);
+      }
     }
 
     await this.audit.log({

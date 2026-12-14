@@ -219,6 +219,28 @@ database integration tests require a separate
 `TEST_DATABASE_URL`; do not point them at a production database. OTP delivery,
 payments, e-sign, and treasury reconciliation remain unconfigured external integrations.
 
+### Monthly PT employee statement upload
+
+Accounts Officers can upload a monthly employee worksheet as a UTF-8 CSV from the
+Payments workspace. Export the employee sheet (not the workbook's title sheet) with
+these columns: `Sr. No.`, `Name`, `Designation`, `Payable days`, `Wages`, and `PT`.
+The importer validates each row and totals the provided `Wages` and `PT` columns; it
+does not recalculate tax or retain employee-level rows. `.xlsx` uploads are not
+supported. Uploads are limited to 5 MB and 5,000 employees.
+
+The uploader must select an existing active registered unit, enter the unit name shown
+in the source report, and select the PT month (`YYYY-MM`). The name must match the
+registered unit. This workflow does not create or register units from employee files.
+Each unit may have one statement per month; re-uploading the identical file is
+idempotent, while a different file for that unit/month is rejected. After review, an
+authorized unit or associate can create a challan. Payments and printed receipts remain
+explicitly simulated; no money is transferred and the receipt is not an official
+government payment receipt.
+
+Before deploying this feature, apply the database migrations with `npm run db:migrate`
+so `PT_STATEMENT` workflow records and the per-unit/month uniqueness constraint exist.
+No live database migration or sample employee data is run automatically.
+
 ### PostgreSQL operations baseline
 
 Use separate migration-owner and application roles; never run the production service as

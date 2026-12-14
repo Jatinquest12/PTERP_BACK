@@ -850,6 +850,9 @@ export const workflowRecords = pgTable(
       table.entityType,
       table.recordId,
     ),
+    uniqueIndex('workflow_records_pt_statement_unit_period_uq')
+      .on(table.unitId, sql`(${table.payload}->>'period')`)
+      .where(sql`${table.entityType} = 'PT_STATEMENT'`),
     index('workflow_records_unit_type_idx').on(
       table.entityType,
       table.unitId,
@@ -862,7 +865,7 @@ export const workflowRecords = pgTable(
     ),
     check(
       'workflow_records_entity_type_ck',
-      sql`${table.entityType} IN ('PT_RETURN', 'CERTIFICATE', 'CHALLAN', 'PAYMENT_EXCEPTION', 'DEMAND', 'SCRUTINY_CASE', 'REFUND_CLAIM', 'APPEAL', 'DEFAULTER', 'VAULT_DOCUMENT', 'NOTIFICATION', 'TEMPLATE', 'WORKFLOW_SLA', 'HELPDESK_TICKET')`,
+      sql`${table.entityType} IN ('PT_RETURN', 'PT_STATEMENT', 'CERTIFICATE', 'CHALLAN', 'PAYMENT_EXCEPTION', 'DEMAND', 'SCRUTINY_CASE', 'REFUND_CLAIM', 'APPEAL', 'DEFAULTER', 'VAULT_DOCUMENT', 'NOTIFICATION', 'TEMPLATE', 'WORKFLOW_SLA', 'HELPDESK_TICKET')`,
     ),
     check(
       'workflow_records_payload_consistency_ck',

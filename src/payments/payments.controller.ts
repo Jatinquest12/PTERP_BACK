@@ -1,4 +1,16 @@
-import { Body, Controller, Get, Param, Post, Req, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  BadRequestException,
+  Controller,
+  Get,
+  Param,
+  Post,
+  Req,
+  UploadedFile,
+  UseGuards,
+  UseInterceptors,
+} from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import { RequirePermission, SessionAuthGuard } from '../common/auth.guard.js';
 import type { RequestWithAuth } from '../common/auth.guard.js';
 import type { ChallanRecord } from '../common/types.js';
@@ -13,6 +25,44 @@ export class PaymentsController {
   @Get('challans')
   listChallans(@Req() req: RequestWithAuth) {
     return this.paymentsService.listChallans(req.auth!);
+  }
+
+  @RequirePermission('PAYMENT_CHALLAN', ['S', 'P', 'V', 'A'])
+  @Get('pt-statements')
+  listPtStatements(@Req() req: RequestWithAuth) {
+    return this.paymentsService.listPtStatements(req.auth!);
+  }
+
+  @RequirePermission('PAYMENT_CHALLAN', ['S', 'P', 'A'])
+  @Post('pt-statements/import')
+  @UseInterceptors(
+    FileInterceptor('file', { limits: { fileSize: 5 * 1024 * 1024 } }),
+  )
+  importPtStatement(
+    @Req() req: RequestWithAuth,
+    @Body()
+    body: {
+      unitId: string;
+      unitName: string;
+      period: string;
+      projectName?: string;
+    },
+    @UploadedFile()
+    file: { buffer: Buffer; originalname: string } | undefined,
+  ) {
+    if (file && !file.originalname.toLowerCase().endsWith('.csv')) {
+      throw new BadRequestException('Upload a CSV file. Excel files are not supported.');
+    }
+    return this.paymentsService.importPtStatement(req.auth!, body, file);
+  }
+
+  @RequirePermission('PAYMENT_CHALLAN', ['S', 'P'])
+  @Post('pt-statements/:id/challan')
+  createPtStatementChallan(
+    @Req() req: RequestWithAuth,
+    @Param('id') id: string,
+  ) {
+    return this.paymentsService.createChallanFromPtStatement(req.auth!, id);
   }
 
   @RequirePermission('PAYMENT_CHALLAN', ['A', 'V'])
