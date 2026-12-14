@@ -33,6 +33,9 @@ import { DocumentMalwareScannerService } from './operations/document-malware-sca
 import { VaultFileStorageService } from './operations/vault-file-storage.service.js';
 import { PaymentsController } from './payments/payments.controller.js';
 import { PaymentsService } from './payments/payments.service.js';
+import { PtPaymentPersistenceService } from './payments/pt-payment-persistence.service.js';
+import { SimulatedPtPaymentGateway } from './payments/pt-payment-gateway.js';
+import { PtReceiptPdfService } from './payments/pt-receipt-pdf.service.js';
 import { RegistrationsController } from './registrations/registrations.controller.js';
 import { RegistrationPersistenceService } from './registrations/registration-persistence.service.js';
 import { RegistrationsService } from './registrations/registrations.service.js';
@@ -113,6 +116,9 @@ import { RulesService } from './rules/rules.service.js';
     EmployeesService,
     ReturnsService,
     PaymentsService,
+    PtPaymentPersistenceService,
+    SimulatedPtPaymentGateway,
+    PtReceiptPdfService,
     ComplianceService,
     OperationsService,
     DocumentMalwareScannerService,

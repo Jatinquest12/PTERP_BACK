@@ -427,6 +427,33 @@ export interface PtStatementRecord {
   uploadedAt: string;
 }
 
+export interface PtStatementLineRecord {
+  id: string;
+  unitId: string;
+  statementId: string;
+  lineNumber: number;
+  employeeName: string;
+  ptAmount: number;
+  status: 'UNPAID' | 'PENDING' | 'PAID';
+  paymentId?: string;
+  createdAt: string;
+}
+
+export interface PtEmployeePaymentRecord {
+  id: string;
+  unitId: string;
+  statementId: string;
+  amount: number;
+  employeeCount: number;
+  paymentMode: 'UPI' | 'CARD' | 'NET_BANKING';
+  status: 'PENDING' | 'SUCCESS' | 'FAILED';
+  idempotencyKey: string;
+  transactionId: string;
+  receiptNumber?: string;
+  createdAt: string;
+  confirmedAt?: string;
+}
+
 export interface PaymentException {
   id: string;
   challanNo: string;
@@ -709,6 +736,9 @@ export interface DatabaseState {
   monthlyPays: EmployeeMonthlyPay[];
   returns: PtReturnRecord[];
   ptStatements: PtStatementRecord[];
+  ptStatementLines: PtStatementLineRecord[];
+  ptEmployeePayments: PtEmployeePaymentRecord[];
+  ptReceiptSequences: Record<string, number>;
   challans: ChallanRecord[];
   paymentExceptions: PaymentException[];
   demands: DemandRecord[];

@@ -1274,6 +1274,9 @@ export function createInitialSeedState(): DatabaseState {
       },
     ],
     ptStatements: [],
+    ptStatementLines: [],
+    ptEmployeePayments: [],
+    ptReceiptSequences: {},
     challans: [
       {
         id: 'CHL-001',

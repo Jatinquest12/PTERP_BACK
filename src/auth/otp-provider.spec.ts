@@ -129,4 +129,35 @@ describe('SimulatedOtpProvider', () => {
     });
     expect(otherChallenge.simulationCode).toBe('123456');
   });
+
+  it('uses the fixed Yadav OTP only in explicitly enabled non-production demo mode', async () => {
+    process.env.PTERP_DEPLOYMENT_ENV = 'development';
+    process.env.PTERP_SIMULATION_MODE = 'true';
+    process.env.PTERP_DEMO_AUTH_ENABLED = 'true';
+
+    const provider = new SimulatedOtpProvider();
+    const challenge = await provider.sendOtp({
+      userId: 'registered-random-user-id',
+      username: 'yadav@admin.com',
+      mobile: '+15555550100',
+      challengeId: 'local-yadav-challenge',
+    });
+
+    expect(challenge.simulationCode).toBe('123456');
+    await expect(
+      provider.verifyOtp({
+        providerReference: challenge.providerReference,
+        otp: '123456',
+      }),
+    ).resolves.toBe(true);
+
+    process.env.PTERP_DEPLOYMENT_ENV = 'production';
+    await expect(
+      provider.sendOtp({
+        userId: YADAV_DEMO_ACCOUNT_ID,
+        mobile: '+15555550100',
+        challengeId: 'production-yadav-challenge',
+      }),
+    ).rejects.toThrow('OTP simulation is only available');
+  });
 });

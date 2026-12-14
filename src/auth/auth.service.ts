@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Inject,
   Injectable,
@@ -21,7 +22,11 @@ import type {
   UnitSubRole,
   UserAccount,
 } from '../common/types.js';
-import { AuthPersistenceService } from './auth-persistence.service.js';
+import {
+  AuthPersistenceService,
+  hashPasswordScrypt,
+  verifyPasswordScrypt,
+} from './auth-persistence.service.js';
 import {
   getDeploymentEnvironment,
   isSimulationEnabled,
@@ -154,6 +159,9 @@ export class AuthService {
             (candidate) => candidate.role === demoRole && candidate.active,
           )
         : undefined);
+    if (!user && this.authPersistence) {
+      return this.initiateProductionLogin(username, password, ipAddress);
+    }
     if (!user) {
       throw new UnauthorizedException('Invalid user ID or password');
     }
@@ -162,8 +170,9 @@ export class AuthService {
         'Account locked after repeated failed attempts. Contact Helpdesk.',
       );
     }
-    const passwordMatches =
-      demoRole && normalizedUsername !== 'yadav@admin.com'
+    const passwordMatches = user.password.startsWith('scrypt$')
+      ? await verifyPasswordScrypt(password, user.password)
+      : demoRole && normalizedUsername !== 'yadav@admin.com'
         ? password === 'admin1234'
         : user.password === password;
     if (!passwordMatches) {
@@ -218,7 +227,10 @@ export class AuthService {
     otp: string,
     ipAddress = 'unknown',
   ) {
-    if (process.env.NODE_ENV === 'production') {
+    if (
+      process.env.NODE_ENV === 'production' ||
+      (!this.pendingOtps.has(challengeId) && Boolean(this.authPersistence))
+    ) {
       return this.verifyProductionOtpAndCreateSession(
         challengeId,
         otp,
@@ -280,6 +292,7 @@ export class AuthService {
     try {
       const delivery = await this.otpProvider.sendOtp({
         userId: identity.id,
+        username: identity.username,
         mobile: identity.mobile,
         challengeId,
       });
@@ -465,6 +478,7 @@ export class AuthService {
           'PostgreSQL account registration is unavailable.',
         );
       }
+
       const { user, unitId } =
         await this.authPersistence.registerUnitLogin(body);
       await this.audit.log({
@@ -539,6 +553,152 @@ export class AuthService {
       user: sanitizeUser(newUser),
       unit,
       message: 'Unit login created and verified against GIDC Unit Master',
+    };
+  }
+
+  async registerDemoUnit(body: {
+    name: string;
+    code: string;
+    email: string;
+    password: string;
+  }) {
+    if (!this.demoAuthEnabled || !isSimulationEnabled()) {
+      throw new ServiceUnavailableException(
+        'Demo unit registration is only available in development or explicitly enabled staging simulation.',
+      );
+    }
+
+    const name = body.name.trim().replace(/\s+/g, ' ');
+    const code = body.code.trim().toUpperCase();
+    const email = body.email.trim().toLowerCase();
+    if (
+      name.length < 2 ||
+      name.length > 120 ||
+      !/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(code) ||
+      code.length > 64 ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
+      body.password.length < 8 ||
+      body.password.length > 128 ||
+      !/[a-z]/.test(body.password) ||
+      !/[A-Z]/.test(body.password) ||
+      !/[0-9]/.test(body.password)
+    ) {
+      throw new BadRequestException('Demo unit registration details are invalid.');
+    }
+
+    if (this.authPersistence) {
+      const { user, unitId, created } =
+        await this.authPersistence.registerDemoUnit({
+          name,
+          code,
+          email,
+          password: body.password,
+        });
+      if (created) {
+        await this.audit.log({
+          actorId: user.id,
+          actorName: user.fullName,
+          actorRole: user.role,
+          action: 'DEMO_UNIT_REGISTERED',
+          entityType: 'UnitMaster',
+          entityId: unitId,
+          summary: `Created demo unit ${name} (${code})`,
+          source: 'DEMO_SELF_REGISTRATION',
+        });
+      }
+      return {
+        user: sanitizeUser(user),
+        unit: { id: unitId, name, code },
+        created,
+        message: created
+          ? 'Demo unit registered successfully.'
+          : 'This demo unit is already registered.',
+      };
+    }
+
+    const matchingUnit = this.storage.db.units.find(
+      (unit) =>
+        unit.gidcUnitId.toUpperCase() === code ||
+        unit.name.toLowerCase() === name.toLowerCase(),
+    );
+    const existingUser = this.storage.db.users.find(
+      (user) => user.email.toLowerCase() === email,
+    );
+    if (matchingUnit || existingUser) {
+      if (
+        matchingUnit?.gidcUnitId.toUpperCase() === code &&
+        matchingUnit.name.toLowerCase() === name.toLowerCase() &&
+        existingUser?.unitId === matchingUnit.id &&
+        existingUser.role === 'UNIT'
+      ) {
+        return {
+          user: sanitizeUser(existingUser),
+          unit: { id: matchingUnit.id, name: matchingUnit.name, code },
+          created: false,
+          message: 'This demo unit is already registered.',
+        };
+      }
+      throw new ConflictException(
+        'Unit name, code, or email is already registered.',
+      );
+    }
+
+    const unitId = `DEMO-${randomUUID()}`;
+    const now = new Date().toISOString();
+    const fullName = `${name} Administrator`;
+    const unit = {
+      id: unitId,
+      gidcUnitId: code,
+      name,
+      estateId: 'DEMO',
+      plotNo: 'DEMO',
+      jurisdictionId: 'DEMO',
+      pan: 'ABCDE1234F',
+      constitution: 'PROPRIETORSHIP' as const,
+      registeredHeadcount: 0,
+      address: 'Demo tenant; not a verified GIDC address.',
+      bankAccountMasked: '****',
+      ifsc: 'DEMO0000000',
+      authorisedSignatoryName: fullName,
+      authorisedSignatoryMobile: '0000000000',
+      authorisedSignatoryEmail: email,
+      verifiedFirstLogin: true,
+      status: 'ACTIVE' as const,
+    };
+    const user: UserAccount = {
+      id: randomUUID(),
+      username: email,
+      password: await hashPasswordScrypt(body.password),
+      fullName,
+      role: 'UNIT',
+      subRole: 'SIGNATORY',
+      unitId,
+      email,
+      mobile: '0000000000',
+      designation: 'Demo Unit Administrator',
+      active: true,
+      locked: false,
+      failedAttempts: 0,
+      createdAt: now,
+    };
+    this.storage.db.units.push(unit);
+    this.storage.db.users.push(user);
+    this.storage.save();
+    await this.audit.log({
+      actorId: user.id,
+      actorName: user.fullName,
+      actorRole: user.role,
+      action: 'DEMO_UNIT_REGISTERED',
+      entityType: 'UnitMaster',
+      entityId: unitId,
+      summary: `Created demo unit ${name} (${code})`,
+      source: 'DEMO_SELF_REGISTRATION',
+    });
+    return {
+      user: sanitizeUser(user),
+      unit: { id: unitId, name, code },
+      created: true,
+      message: 'Demo unit registered successfully.',
     };
   }
 

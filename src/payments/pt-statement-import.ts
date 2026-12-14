@@ -11,6 +11,7 @@ export interface PtStatementLine {
 
 export interface ParsedPtStatement {
   employees: PtStatementLine[];
+  errors: Array<{ rowNumber: number; message: string }>;
   employeeCount: number;
   totalWages?: number;
   totalPt: number;
@@ -158,6 +159,7 @@ export function parsePtStatementCsv(csvText: string): ParsedPtStatement {
   };
 
   const employees: PtStatementLine[] = [];
+  const errors: ParsedPtStatement['errors'] = [];
   let totalWagesPaise = 0;
   let totalPtPaise = 0;
   for (let index = headerRowIndex + 1; index < rows.length; index += 1) {
@@ -165,25 +167,43 @@ export function parsePtStatementCsv(csvText: string): ParsedPtStatement {
     const read = (columnIndex: number) =>
       columnIndex >= 0 ? (row[columnIndex] ?? '').trim() : '';
     const name = read(columns.name);
-    if (!name || ['total', 'grand total'].includes(name.toLowerCase())) continue;
-
     const rowNumber = index + 1;
-    const designation = read(columns.designation);
-    if (name.length > 160 || designation.length > 120) {
-      throw new BadRequestException(
-        `CSV row ${rowNumber}: employee name or designation is too long.`,
-      );
+    if (['total', 'grand total'].includes(name.toLowerCase())) continue;
+    if (!name) {
+      errors.push({ rowNumber, message: 'Employee name is required.' });
+      continue;
     }
 
-    const payableDays =
-      columns.payableDays >= 0
-        ? parsePayableDays(read(columns.payableDays), rowNumber)
-        : undefined;
-    const wages =
-      columns.wages >= 0
-        ? parseMoney(read(columns.wages), 'wages', rowNumber)
-        : undefined;
-    const pt = parseMoney(read(columns.pt), 'PT', rowNumber);
+    const designation = read(columns.designation);
+    if (name.length > 160 || designation.length > 120) {
+      errors.push({
+        rowNumber,
+        message: 'Employee name or designation is too long.',
+      });
+      continue;
+    }
+
+    let payableDays: number | undefined;
+    let wages: number | undefined;
+    let pt: number;
+    try {
+      payableDays =
+        columns.payableDays >= 0
+          ? parsePayableDays(read(columns.payableDays), rowNumber)
+          : undefined;
+      wages =
+        columns.wages >= 0
+          ? parseMoney(read(columns.wages), 'wages', rowNumber)
+          : undefined;
+      pt = parseMoney(read(columns.pt), 'PT', rowNumber);
+    } catch (error) {
+      if (!(error instanceof BadRequestException)) throw error;
+      errors.push({
+        rowNumber,
+        message: error.message.replace(/^CSV row \d+: /, ''),
+      });
+      continue;
+    }
     const wagesPaise = Math.round((wages ?? 0) * 100);
     const ptPaise = Math.round(pt * 100);
     totalWagesPaise += wagesPaise;
@@ -205,12 +225,13 @@ export function parsePtStatementCsv(csvText: string): ParsedPtStatement {
     });
   }
 
-  if (employees.length === 0) {
+  if (employees.length === 0 && errors.length === 0) {
     throw new BadRequestException('CSV contains no valid employee rows.');
   }
 
   return {
     employees,
+    errors,
     employeeCount: employees.length,
     ...(columns.wages >= 0
       ? { totalWages: moneyInRupees(totalWagesPaise) }

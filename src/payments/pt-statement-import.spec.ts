@@ -31,6 +31,7 @@ describe('parsePtStatementCsv', () => {
         },
       ],
       employeeCount: 2,
+      errors: [],
       totalWages: 30384,
       totalPt: 200,
     });
@@ -63,6 +64,7 @@ describe('parsePtStatementCsv', () => {
         },
       ],
       employeeCount: 2,
+      errors: [],
       totalPt: 200,
     });
     expect(
@@ -70,12 +72,16 @@ describe('parsePtStatementCsv', () => {
     ).toBe(100);
   });
 
-  it('rejects malformed or incomplete employee rows instead of partially importing', () => {
-    expect(() =>
-      parsePtStatementCsv(
-        'Sr. No.,Name,Designation,Payable days,Wages,PT\n1,Employee,OPERATOR,20,not-a-number,200',
-      ),
-    ).toThrow('CSV row 2: wages must be a non-negative amount');
+  it('returns row-level validation errors for malformed employee rows', () => {
+    const parsed = parsePtStatementCsv(
+      'Sr. No.,Name,Designation,Payable days,Wages,PT\n1,Employee,OPERATOR,20,not-a-number,200\n2,,HELPER,20,100,10',
+    );
+
+    expect(parsed.employees).toEqual([]);
+    expect(parsed.errors).toEqual([
+      { rowNumber: 2, message: 'wages must be a non-negative amount with at most two decimal places.' },
+      { rowNumber: 3, message: 'Employee name is required.' },
+    ]);
 
     expect(() =>
       parsePtStatementCsv('Name,Wages,Other\nEmployee,12000,200'),

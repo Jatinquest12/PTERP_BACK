@@ -157,57 +157,81 @@ export class SessionAuthGuard implements CanActivate {
       }
       const userId = verifySessionToken(rawHeader);
       if (!userId) {
-        throw new UnauthorizedException('Invalid or expired session token');
-      }
+        if (!this.authPersistence) {
+          throw new UnauthorizedException('Invalid or expired session token');
+        }
+        try {
+          const persisted =
+            await this.authPersistence.resolveSession(rawHeader);
+          if (!persisted) {
+            throw new UnauthorizedException(
+              'Invalid, revoked, or expired authentication session',
+            );
+          }
+          req.auth = {
+            user: persisted.user,
+            effectiveRole: persisted.user.role,
+            authorisedUnitIds: persisted.authorisedUnitIds,
+            authorisedUnitServices: persisted.authorisedUnitServices,
+            delegatedFromUserIds: persisted.delegatedFromUserIds,
+            delegatedJurisdictionIds: persisted.delegatedJurisdictionIds,
+            scopeType: persisted.scopeType,
+            scopeId: persisted.scopeId,
+          };
+        } catch (error) {
+          if (error instanceof UnauthorizedException) throw error;
+          throw new UnauthorizedException(
+            'Authentication session could not be verified',
+          );
+        }
+      } else {
+        const user = this.storage.db.users.find((u) => u.id === userId);
+        if (!user || !user.active || user.locked) {
+          throw new UnauthorizedException('User account is inactive or locked');
+        }
 
-      const user = this.storage.db.users.find((u) => u.id === userId);
-      if (!user || !user.active || user.locked) {
-        throw new UnauthorizedException('User account is inactive or locked');
-      }
-
-      const today = new Date().toISOString().slice(0, 10);
-      const authorisedUnitIds: string[] = [];
-      const authorisedUnitServices: Record<string, string[]> = {};
-      if (user.role === 'UNIT' && user.unitId) {
-        authorisedUnitIds.push(user.unitId);
-      } else if (user.role === 'ASSOCIATE') {
-        for (const auth of this.storage.db.associateAuthorisations) {
-          if (
-            auth.associateUserId === user.id &&
-            auth.status === 'ACTIVE' &&
-            auth.validFrom <= today &&
-            auth.validTo >= today
-          ) {
-            authorisedUnitIds.push(auth.unitId);
-            authorisedUnitServices[auth.unitId] = auth.services;
+        const today = new Date().toISOString().slice(0, 10);
+        const authorisedUnitIds: string[] = [];
+        const authorisedUnitServices: Record<string, string[]> = {};
+        if (user.role === 'UNIT' && user.unitId) {
+          authorisedUnitIds.push(user.unitId);
+        } else if (user.role === 'ASSOCIATE') {
+          for (const auth of this.storage.db.associateAuthorisations) {
+            if (
+              auth.associateUserId === user.id &&
+              auth.status === 'ACTIVE' &&
+              auth.validFrom <= today &&
+              auth.validTo >= today
+            ) {
+              authorisedUnitIds.push(auth.unitId);
+              authorisedUnitServices[auth.unitId] = auth.services;
+            }
           }
         }
-      }
 
-      const activeDelegations = this.storage.db.officerDelegations
-        .filter(
+        const activeDelegations = this.storage.db.officerDelegations.filter(
           (d) =>
             d.toUserId === user.id &&
             d.status === 'ACTIVE' &&
             d.validFrom <= today &&
             d.validTo >= today,
-        )
-        ;
-      const delegatedFromUserIds = activeDelegations.map((d) => d.fromUserId);
-      const delegatedJurisdictionIds = activeDelegations
-        .map((delegation) => delegation.jurisdictionId)
-        .filter((jurisdictionId): jurisdictionId is string =>
-          Boolean(jurisdictionId),
         );
+        const delegatedFromUserIds = activeDelegations.map((d) => d.fromUserId);
+        const delegatedJurisdictionIds = activeDelegations
+          .map((delegation) => delegation.jurisdictionId)
+          .filter((jurisdictionId): jurisdictionId is string =>
+            Boolean(jurisdictionId),
+          );
 
-      req.auth = {
-        user,
-        effectiveRole: user.role,
-        authorisedUnitIds,
-        authorisedUnitServices,
-        delegatedJurisdictionIds,
-        delegatedFromUserIds,
-      };
+        req.auth = {
+          user,
+          effectiveRole: user.role,
+          authorisedUnitIds,
+          authorisedUnitServices,
+          delegatedJurisdictionIds,
+          delegatedFromUserIds,
+        };
+      }
     }
 
     const user = req.auth.user;

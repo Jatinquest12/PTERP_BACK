@@ -16,6 +16,9 @@ import type {
   DemandRecord,
   PaymentException,
   PtStatementRecord,
+  PtStatementLineRecord,
+  PtEmployeePaymentRecord,
+  UnitMaster,
   CertificateRecord,
 } from '../common/types.js';
 import {
@@ -27,7 +30,19 @@ import { GidcMasterPersistenceService } from '../database/gidc-master-persistenc
 import { RegistrationPersistenceService } from '../registrations/registration-persistence.service.js';
 import { assertProductionDependencies } from '../common/production-readiness.js';
 import { requireSimulationEnabled } from '../common/runtime-config.js';
-import { parsePtStatementCsv } from './pt-statement-import.js';
+import {
+  parsePtStatementCsv,
+  type ParsedPtStatement,
+} from './pt-statement-import.js';
+import {
+  PtPaymentPersistenceService,
+  type PtPaymentReceiptData,
+} from './pt-payment-persistence.service.js';
+import {
+  type PtPaymentMode,
+  type PtPaymentOutcome,
+  SimulatedPtPaymentGateway,
+} from './pt-payment-gateway.js';
 
 interface PtStatementUpload {
   unitId: string;
@@ -42,11 +57,24 @@ interface PtStatementUploadFile {
 }
 
 export interface PtStatementImportResult extends PtStatementRecord {
-  employeePreview: Array<{ name: string; professionalTax: number }>;
+  employeePreview: Array<{ lineNumber: number; name: string; professionalTax: number }>;
   previewTruncated: boolean;
 }
 
-const PT_STATEMENT_PREVIEW_LIMIT = 100;
+export interface PtStatementPreview {
+  unitId: string;
+  unitName: string;
+  period: string;
+  employeeCount: number;
+  rowCount: number;
+  totalWages?: number;
+  totalPt: number;
+  employeePreview: Array<{ lineNumber: number; name: string; professionalTax: number }>;
+  errors: ParsedPtStatement['errors'];
+  previewTruncated: boolean;
+}
+
+const PT_STATEMENT_PREVIEW_LIMIT = 5000;
 
 function normalizeUnitName(value: string): string {
   return value
@@ -70,11 +98,15 @@ export class PaymentsService {
     @Optional() private readonly workflowPersistence?: WorkflowPersistenceService,
     @Optional() private readonly masterPersistence?: GidcMasterPersistenceService,
     @Optional() private readonly registrationPersistence?: RegistrationPersistenceService,
+    @Optional() private readonly ptPaymentPersistence?: PtPaymentPersistenceService,
+    @Optional() private readonly ptPaymentGateway?: SimulatedPtPaymentGateway,
   ) {
     assertProductionDependencies('PaymentsService', {
       workflowPersistence,
       masterPersistence,
       registrationPersistence,
+      ptPaymentPersistence,
+      ptPaymentGateway,
     });
   }
 
@@ -149,11 +181,19 @@ export class PaymentsService {
     return list;
   }
 
-  async importPtStatement(
+  private async preparePtStatementUpload(
     auth: AuthenticatedContext,
     body: PtStatementUpload,
     file: PtStatementUploadFile | undefined,
-  ): Promise<PtStatementImportResult> {
+  ): Promise<{
+    unit: UnitMaster;
+    unitId: string;
+    period: string;
+    projectName?: string;
+    parsed: ParsedPtStatement;
+    fileSha256: string;
+    fileName: string;
+  }> {
     if (!file?.buffer?.length) {
       throw new BadRequestException('Choose a non-empty CSV file to upload.');
     }
@@ -198,16 +238,84 @@ export class PaymentsService {
       throw new BadRequestException('CSV file must use UTF-8 encoding.');
     }
     const parsed = parsePtStatementCsv(csvText);
+    const fileSha256 = createHash('sha256').update(file.buffer).digest('hex');
+    const fileName = Array.from(file.originalname)
+      .filter(
+        (character) =>
+          character !== '/' &&
+          character !== '\\' &&
+          character.charCodeAt(0) >= 0x20 &&
+          character.charCodeAt(0) !== 0x7f,
+      )
+      .join('')
+      .trim()
+      .slice(0, 120);
+    return {
+      unit,
+      unitId,
+      period,
+      projectName,
+      parsed,
+      fileSha256,
+      fileName: fileName || 'pt-statement.csv',
+    };
+  }
+
+  async previewPtStatement(
+    auth: AuthenticatedContext,
+    body: PtStatementUpload,
+    file: PtStatementUploadFile | undefined,
+  ): Promise<PtStatementPreview> {
+    const prepared = await this.preparePtStatementUpload(auth, body, file);
+    return {
+      unitId: prepared.unitId,
+      unitName: prepared.unit.name,
+      period: prepared.period,
+      employeeCount: prepared.parsed.employeeCount,
+      rowCount:
+        prepared.parsed.employeeCount + prepared.parsed.errors.length,
+      totalWages: prepared.parsed.totalWages,
+      totalPt: prepared.parsed.totalPt,
+      employeePreview: prepared.parsed.employees
+        .slice(0, PT_STATEMENT_PREVIEW_LIMIT)
+        .map(({ name, pt }, index) => ({
+          lineNumber: index + 1,
+          name,
+          professionalTax: pt,
+        })),
+      errors: prepared.parsed.errors,
+      previewTruncated:
+        prepared.parsed.employeeCount > PT_STATEMENT_PREVIEW_LIMIT,
+    };
+  }
+
+  async importPtStatement(
+    auth: AuthenticatedContext,
+    body: PtStatementUpload,
+    file: PtStatementUploadFile | undefined,
+  ): Promise<PtStatementImportResult> {
+    const prepared = await this.preparePtStatementUpload(auth, body, file);
+    const { unit, unitId, period, projectName, parsed, fileSha256, fileName } =
+      prepared;
+    if (parsed.errors.length > 0) {
+      throw new BadRequestException(
+        `Fix ${parsed.errors.length} invalid CSV row(s) before confirming the import.`,
+      );
+    }
+    if (parsed.employees.length === 0) {
+      throw new BadRequestException('CSV contains no valid employee rows.');
+    }
     const withPreview = (statement: PtStatementRecord): PtStatementImportResult => ({
       ...statement,
       employeePreview: parsed.employees
         .slice(0, PT_STATEMENT_PREVIEW_LIMIT)
-        .map(({ name, pt }) => ({ name, professionalTax: pt })),
+        .map(({ name, pt }, index) => ({
+          lineNumber: index + 1,
+          name,
+          professionalTax: pt,
+        })),
       previewTruncated: parsed.employeeCount > PT_STATEMENT_PREVIEW_LIMIT,
     });
-    const fileSha256 = createHash('sha256')
-      .update(file.buffer)
-      .digest('hex');
     const statements = await this.listWorkflow(
       'PT_STATEMENT',
       this.storage.db.ptStatements,
@@ -225,17 +333,13 @@ export class PaymentsService {
       );
     }
 
-    const fileName = file.originalname
-      .replace(/[\\/\u0000-\u001f]/g, '')
-      .trim()
-      .slice(0, 120);
     const statement: PtStatementRecord = {
       id: `PTST-${randomUUID()}`,
       unitId,
       unitName: unit.name,
       projectName,
       period,
-      sourceFileName: fileName || 'pt-statement.csv',
+      sourceFileName: fileName,
       employeeCount: parsed.employeeCount,
       totalWages: parsed.totalWages,
       totalPt: parsed.totalPt,
@@ -246,10 +350,39 @@ export class PaymentsService {
     };
 
     try {
-      if (this.workflowPersistence) {
+      if (this.ptPaymentPersistence) {
+        await this.ptPaymentPersistence.saveStatement(
+          statement,
+          parsed.employees.map(({ name, pt }) => ({ name, pt })),
+        );
+      } else if (this.workflowPersistence) {
         await this.workflowPersistence.insert('PT_STATEMENT', statement);
+        this.storage.db.ptStatementLines.unshift(
+          ...parsed.employees.map(({ name, pt }, index) => ({
+            id: randomUUID(),
+            unitId,
+            statementId: statement.id,
+            lineNumber: index + 1,
+            employeeName: name,
+            ptAmount: pt,
+            status: 'UNPAID' as const,
+            createdAt: new Date().toISOString(),
+          })),
+        );
       } else {
         this.storage.db.ptStatements.unshift(statement);
+        this.storage.db.ptStatementLines.unshift(
+          ...parsed.employees.map(({ name, pt }, index) => ({
+            id: randomUUID(),
+            unitId,
+            statementId: statement.id,
+            lineNumber: index + 1,
+            employeeName: name,
+            ptAmount: pt,
+            status: 'UNPAID' as const,
+            createdAt: new Date().toISOString(),
+          })),
+        );
         this.storage.save();
       }
     } catch (error) {
@@ -276,6 +409,311 @@ export class PaymentsService {
       summary: `Imported ${statement.employeeCount} employee PT rows for ${unit.name}, ${period}; PT total ₹${statement.totalPt}`,
     });
     return withPreview(statement);
+  }
+
+  async listPtStatementLines(
+    auth: AuthenticatedContext,
+    statementId: string,
+  ): Promise<PtStatementLineRecord[]> {
+    const statement = await this.findWorkflow<PtStatementRecord>(
+      'PT_STATEMENT',
+      statementId,
+      this.storage.db.ptStatements,
+    );
+    if (!statement) throw new NotFoundException('PT statement not found.');
+    this.assertPtStatementUnitAccess(auth, statement.unitId);
+    if (this.ptPaymentPersistence) {
+      return this.ptPaymentPersistence.listStatementLines(
+        statement.unitId,
+        statement.id,
+      );
+    }
+    return this.storage.db.ptStatementLines
+      .filter(
+        (line) =>
+          line.unitId === statement.unitId &&
+          line.statementId === statement.id,
+      )
+      .sort((left, right) => left.lineNumber - right.lineNumber);
+  }
+
+  async createPtPaymentOrder(
+    auth: AuthenticatedContext,
+    statementId: string,
+    body: {
+      lineIds?: string[];
+      paymentMode: PtPaymentMode;
+      idempotencyKey: string;
+    },
+  ) {
+    requireSimulationEnabled('PT payment');
+    const statement = await this.findWorkflow<PtStatementRecord>(
+      'PT_STATEMENT',
+      statementId,
+      this.storage.db.ptStatements,
+    );
+    if (!statement) throw new NotFoundException('PT statement not found.');
+    this.assertPtStatementUnitAccess(auth, statement.unitId);
+    if (!['UPI', 'CARD', 'NET_BANKING'].includes(body.paymentMode)) {
+      throw new BadRequestException('Select a supported payment method.');
+    }
+    if (!/^[A-Za-z0-9._:-]{8,128}$/.test(body.idempotencyKey)) {
+      throw new BadRequestException('A valid idempotency key is required.');
+    }
+
+    const existing = this.ptPaymentPersistence
+      ? await this.ptPaymentPersistence.findPaymentByIdempotencyKey(
+          statement.unitId,
+          body.idempotencyKey,
+        )
+      : this.storage.db.ptEmployeePayments.find(
+          (payment) =>
+            payment.unitId === statement.unitId &&
+            payment.idempotencyKey === body.idempotencyKey,
+        );
+    if (existing) {
+      const employees = await this.listPtStatementLines(auth, statementId);
+      return {
+        payment: existing,
+        employees: employees.filter((line) => line.paymentId === existing.id),
+      };
+    }
+
+    const allLines = await this.listPtStatementLines(auth, statementId);
+    const requestedIds = body.lineIds
+      ? [...new Set(body.lineIds)]
+      : allLines.filter((line) => line.status === 'UNPAID').map((line) => line.id);
+    if (requestedIds.length === 0 || requestedIds.length !== (body.lineIds?.length ?? requestedIds.length)) {
+      throw new BadRequestException('Select at least one unpaid employee.');
+    }
+    const selected = allLines.filter((line) => requestedIds.includes(line.id));
+    if (
+      selected.length !== requestedIds.length ||
+      selected.some((line) => line.status !== 'UNPAID')
+    ) {
+      throw new ConflictException(
+        'One or more selected employees are already being paid or have been paid.',
+      );
+    }
+    const amountPaise = selected.reduce(
+      (total, line) => total + Math.round(line.ptAmount * 100),
+      0,
+    );
+    if (amountPaise <= 0) {
+      throw new BadRequestException('The selected employees have no PT due.');
+    }
+
+    const gateway = this.ptPaymentGateway ?? new SimulatedPtPaymentGateway();
+    const gatewayOrder = await gateway.createOrder({
+      amount: amountPaise / 100,
+      paymentMode: body.paymentMode,
+    });
+    const payment = this.ptPaymentPersistence
+      ? await this.ptPaymentPersistence.reservePayment({
+          unitId: statement.unitId,
+          statementId,
+          lineIds: requestedIds,
+          paymentMode: body.paymentMode,
+          idempotencyKey: body.idempotencyKey,
+          transactionId: gatewayOrder.transactionId,
+        })
+      : this.reserveLocalPtPayment(
+          statement,
+          selected,
+          body.paymentMode,
+          body.idempotencyKey,
+          gatewayOrder.transactionId,
+        );
+    const employees = await this.listPtStatementLines(auth, statementId);
+    return {
+      payment,
+      employees: employees.filter((line) => line.paymentId === payment.id),
+    };
+  }
+
+  private reserveLocalPtPayment(
+    statement: PtStatementRecord,
+    selected: PtStatementLineRecord[],
+    paymentMode: PtPaymentMode,
+    idempotencyKey: string,
+    transactionId: string,
+  ): PtEmployeePaymentRecord {
+    const existing = this.storage.db.ptEmployeePayments.find(
+      (payment) =>
+        payment.unitId === statement.unitId &&
+        payment.idempotencyKey === idempotencyKey,
+    );
+    if (existing) return existing;
+    if (selected.some((line) => line.status !== 'UNPAID')) {
+      throw new ConflictException(
+        'One or more selected employees are already being paid or have been paid.',
+      );
+    }
+    const amount =
+      selected.reduce((total, line) => total + Math.round(line.ptAmount * 100), 0) /
+      100;
+    const payment: PtEmployeePaymentRecord = {
+      id: randomUUID(),
+      unitId: statement.unitId,
+      statementId: statement.id,
+      amount,
+      employeeCount: selected.length,
+      paymentMode,
+      status: 'PENDING',
+      idempotencyKey,
+      transactionId,
+      createdAt: new Date().toISOString(),
+    };
+    this.storage.db.ptEmployeePayments.unshift(payment);
+    for (const line of selected) {
+      line.status = 'PENDING';
+      line.paymentId = payment.id;
+    }
+    this.storage.save();
+    return payment;
+  }
+
+  async confirmPtPayment(
+    auth: AuthenticatedContext,
+    statementId: string,
+    paymentId: string,
+    outcome: PtPaymentOutcome,
+  ) {
+    requireSimulationEnabled('PT payment');
+    const statement = await this.findWorkflow<PtStatementRecord>(
+      'PT_STATEMENT',
+      statementId,
+      this.storage.db.ptStatements,
+    );
+    if (!statement) throw new NotFoundException('PT statement not found.');
+    this.assertPtStatementUnitAccess(auth, statement.unitId);
+    const payment = this.ptPaymentPersistence
+      ? await this.ptPaymentPersistence.findPayment(statement.unitId, paymentId)
+      : this.storage.db.ptEmployeePayments.find(
+          (item) => item.id === paymentId && item.unitId === statement.unitId,
+        );
+    if (!payment || payment.statementId !== statementId) {
+      throw new NotFoundException('PT payment not found.');
+    }
+    const gateway =
+      this.ptPaymentGateway ?? new SimulatedPtPaymentGateway();
+    const gatewayResult =
+      outcome === 'FAILED'
+        ? await gateway.fail(payment.transactionId)
+        : await gateway.confirm(payment.transactionId);
+    const result = this.ptPaymentPersistence
+      ? await this.ptPaymentPersistence.completePayment(
+          statement.unitId,
+          paymentId,
+          gatewayResult.status,
+        )
+      : this.completeLocalPtPayment(statement, payment, gatewayResult.status);
+    if (payment.status === 'PENDING') {
+      await this.audit.log({
+        actorId: auth.user.id,
+        actorName: auth.user.fullName,
+        actorRole: auth.user.role,
+        action:
+          gatewayResult.status === 'SUCCESS'
+            ? 'PT_EMPLOYEE_PAYMENT_SUCCEEDED'
+            : 'PT_EMPLOYEE_PAYMENT_FAILED',
+        entityType: 'PtEmployeePayment',
+        entityId: paymentId,
+        summary: `${gatewayResult.status === 'SUCCESS' ? 'Simulated payment' : 'Simulated payment failure'} for ${result.payment.employeeCount} employee(s), ${statement.unitName}, ${statement.period}`,
+        source: 'SIMULATED_GATEWAY',
+      });
+    }
+    return result;
+  }
+
+  private completeLocalPtPayment(
+    statement: PtStatementRecord,
+    payment: PtEmployeePaymentRecord,
+    outcome: PtPaymentOutcome,
+  ): PtPaymentReceiptData {
+    if (payment.status === 'PENDING') {
+      const employees = this.storage.db.ptStatementLines.filter(
+        (line) => line.paymentId === payment.id && line.unitId === payment.unitId,
+      );
+      if (employees.length === 0) {
+        throw new ConflictException('No employees are reserved for this payment.');
+      }
+      payment.confirmedAt = new Date().toISOString();
+      if (outcome === 'FAILED') {
+        payment.status = 'FAILED';
+        for (const employee of employees) {
+          employee.status = 'UNPAID';
+          delete employee.paymentId;
+        }
+      } else {
+        payment.status = 'SUCCESS';
+        const sequence = this.storage.db.ptReceiptSequences[payment.unitId] ?? 1;
+        this.storage.db.ptReceiptSequences[payment.unitId] = sequence + 1;
+        const unitKey = payment.unitId.replace(/[^a-z0-9]/gi, '').toUpperCase();
+        payment.receiptNumber = `RCPT-${unitKey}-${String(sequence).padStart(6, '0')}`;
+        for (const employee of employees) employee.status = 'PAID';
+        const hasUnpaid = this.storage.db.ptStatementLines.some(
+          (line) =>
+            line.unitId === payment.unitId &&
+            line.statementId === statement.id &&
+            line.status !== 'PAID',
+        );
+        if (!hasUnpaid) {
+          statement.status = 'PAID';
+          statement.receiptNo = payment.receiptNumber;
+        }
+      }
+      this.storage.save();
+    }
+    return {
+      payment,
+      statement,
+      employees: this.storage.db.ptStatementLines
+        .filter((line) => line.paymentId === payment.id && line.unitId === payment.unitId)
+        .sort((left, right) => left.lineNumber - right.lineNumber),
+    };
+  }
+
+  async getPtPaymentReceipt(
+    auth: AuthenticatedContext,
+    statementId: string,
+    paymentId: string,
+  ): Promise<PtPaymentReceiptData> {
+    const statement = await this.findWorkflow<PtStatementRecord>(
+      'PT_STATEMENT',
+      statementId,
+      this.storage.db.ptStatements,
+    );
+    if (!statement) throw new NotFoundException('PT statement not found.');
+    this.assertPtStatementUnitAccess(auth, statement.unitId);
+    if (this.ptPaymentPersistence) {
+      const receipt = await this.ptPaymentPersistence.getReceipt(
+        statement.unitId,
+        paymentId,
+      );
+      if (receipt.statement.id !== statementId) {
+        throw new NotFoundException('PT payment receipt not found.');
+      }
+      return receipt;
+    }
+    const payment = this.storage.db.ptEmployeePayments.find(
+      (item) => item.id === paymentId && item.unitId === statement.unitId,
+    );
+    if (
+      !payment ||
+      payment.statementId !== statementId ||
+      payment.status !== 'SUCCESS' ||
+      !payment.receiptNumber
+    ) {
+      throw new NotFoundException('A successful payment receipt is not available.');
+    }
+    return {
+      payment,
+      statement,
+      employees: this.storage.db.ptStatementLines
+        .filter((line) => line.paymentId === payment.id)
+        .sort((left, right) => left.lineNumber - right.lineNumber),
+    };
   }
 
   async createChallanFromPtStatement(

@@ -84,8 +84,8 @@ Production OTP delivery/verification is an injected `OtpProvider` boundary. The
 default `UnconfiguredOtpProvider` fails closed; deployment must supply a real provider
 adapter through the `AUTH_OTP_PROVIDER` Nest token before production logins can
 complete. There is intentionally no environment-stored provider credential and no
-local/fixed OTP fallback in production. The fixed `123456` OTP remains solely part of
-the existing non-production demo login path.
+local/fixed OTP fallback in production. Fixed `123456` OTPs are limited to explicitly
+enabled non-production demo authentication.
 
 Imported user accounts remain invited and passwordless until a trusted account
 provisioning/password-reset process writes an encoded scrypt hash and activates the
@@ -188,8 +188,7 @@ These are foundational slices, not a complete finance or audit control system. T
 ledger now supplies credit balances for return preparation, posts applied credit when a
 return is filed, and receives carry-forward refund credits using idempotent claim
 references. These domain workflow records and cross-domain transitions are not yet
-persisted atomically with the ledger. External payment and treasury reconciliation are
-not implemented.
+persisted atomically with the ledger. Treasury reconciliation is not implemented.
 
 ### Remaining workflow record persistence
 
@@ -216,28 +215,34 @@ require their PostgreSQL providers and do not fall back to it. The workflow enve
 intentionally transitional: its payloads are JSONB rather than fully normalized child
 tables, and multi-record business transitions are not yet uniformly atomic. Dedicated
 database integration tests require a separate
-`TEST_DATABASE_URL`; do not point them at a production database. OTP delivery,
-payments, e-sign, and treasury reconciliation remain unconfigured external integrations.
+`TEST_DATABASE_URL`; do not point them at a production database. Production OTP delivery,
+e-sign, and treasury reconciliation still require external integrations. Simulated PT
+payments are available only in test/development or explicitly enabled staging.
 
 ### Monthly PT employee statement upload
 
-Accounts Officers can upload a monthly employee worksheet as a UTF-8 CSV from the
-Payments workspace. Export the employee sheet (not the workbook's title sheet) with
-at least `Name` (or `Employee Name`) and `PT` (or `PT Amount` / `Professional Tax
-Amount`). `Sr. No.`, `Designation`, `Payable days`, and `Wages` are optional; when
-provided, wages are validated and totaled. The importer does not recalculate tax or
-retain employee-level rows. The upload response temporarily previews up to 100 names
-and PT amounts for the uploader; only statement totals are persisted. `.xlsx` uploads
-are not supported. Uploads are limited to 5 MB and 5,000 employees.
+Units and authorized Accounts Officers can upload a monthly employee worksheet as a
+UTF-8 CSV from the Payments workspace. Export the employee sheet (not the workbook's
+title sheet) with at least `Name` (or `Employee Name`) and `PT` (or `PT Amount` /
+`Professional Tax Amount`). Header matching ignores case, spacing, punctuation, and a
+UTF-8 BOM. `Sr. No.`, `Designation`, `Payable days`, and `Wages` are optional; when
+provided, wages are validated and totaled. PT is imported from the file and summed; it
+is not recalculated from wages. The UI previews each employee and reports invalid rows
+before confirmation. Confirmed employee/PT rows and statement totals are persisted.
+`.xlsx` uploads are not supported. Uploads are limited to 5 MB and 5,000 employees.
 
 The uploader must select an existing active registered unit, enter the unit name shown
 in the source report, and select the PT month (`YYYY-MM`). The name must match the
 registered unit. This workflow does not create or register units from employee files.
 Each unit may have one statement per month; re-uploading the identical file is
-idempotent, while a different file for that unit/month is rejected. After review, an
-authorized unit or associate can create a challan. Payments and printed receipts remain
-explicitly simulated; no money is transferred and the receipt is not an official
-government payment receipt.
+idempotent, while a different file for that unit/month is rejected. After import, an
+authorized unit or Accounts Officer can pay selected employees or all unpaid employees
+using the simulated UPI, card, or net-banking gateway. Payment confirmation is
+idempotent, and successful payments produce a unit-scoped sequential receipt number.
+The receipt can be viewed, printed, or downloaded as a PDF. No money is transferred and
+the receipt is not an official government payment receipt. The repository does not
+include the referenced sample CSV or receipt PDF, so the parser accepts the documented
+header aliases and the receipt uses the application's own print-ready layout.
 
 Before deploying this feature, apply the database migrations with `npm run db:migrate`
 so `PT_STATEMENT` workflow records and the per-unit/month uniqueness constraint exist.
@@ -277,7 +282,7 @@ real data.
 
 ### Local demo logins
 
-Demo sign-in is disabled by default. To enable it locally, set
+Demo sign-in is disabled by default. For the existing local role-based accounts, set
 `PTERP_DEMO_AUTH_ENABLED=true` in `.env`, restart the backend, and use password
 `admin1234` with OTP `123456`:
 
@@ -295,6 +300,34 @@ Demo sign-in is disabled by default. To enable it locally, set
 
 These are shared demo credentials, not real user accounts. Keep them out of a
 deployment where `PTERP_DEPLOYMENT_ENV=production`.
+
+#### Yadav Construction local demo
+
+The local demo onboarding page at `/register-unit` creates a synthetic tenant and its
+first administrator in PostgreSQL. It is not GIDC verification and stores no employee
+or payment demo data. For local setup, use a development database, apply migrations,
+and set `PTERP_DEPLOYMENT_ENV=development`, `PTERP_DEMO_AUTH_ENABLED=true`,
+`PTERP_SIMULATION_MODE=true`, and `PTERP_PAN_ENCRYPTION_KEY`. Set the frontend's
+`NEXT_PUBLIC_SIMULATION_MODE=true` and `NEXT_PUBLIC_API_URL` to the backend origin,
+then restart both services. Register `Yadav Construction` with code
+`YADAV-CONSTRUCTION`, email `yadav@admin.com`, and password `Yadav1234`; its local
+simulated OTP is `123456`. The fixed OTP is never accepted in production.
+
+To seed the same synthetic unit without using the page, set
+`PTERP_DEMO_UNIT_PASSWORD=Yadav1234` only for this one command, then run from the
+backend directory:
+
+```powershell
+npm run db:migrate
+$env:PTERP_DEMO_UNIT_PASSWORD = 'Yadav1234'
+npm run db:seed-demo-unit
+Remove-Item Env:PTERP_DEMO_UNIT_PASSWORD
+```
+
+The seed is transactional and idempotent. Do not run it against a production or
+unknown database. For the seed command, the database must already be configured as a
+dedicated local/demo PostgreSQL database and `PTERP_PAN_ENCRYPTION_KEY` must be set.
+After the seed, use the same credentials and OTP to sign in through the frontend.
 
 #### Client prototype on PostgreSQL
 

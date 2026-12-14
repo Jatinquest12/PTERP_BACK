@@ -747,12 +747,19 @@ export const gidcUnitMasters = pgTable(
     authorisedSignatoryEmail: text('authorised_signatory_email').notNull(),
     verifiedFirstLogin: boolean('verified_first_login').notNull().default(false),
     status: text('status').notNull(),
+    registrationMode: text('registration_mode').notNull().default('GIDC'),
     updatedAt: timestamp('updated_at', { withTimezone: true })
       .notNull()
       .defaultNow(),
   },
   (table) => [
     uniqueIndex('gidc_unit_masters_gidc_unit_id_uq').on(table.gidcUnitId),
+    uniqueIndex('gidc_unit_masters_demo_code_uq')
+      .on(sql`lower(${table.gidcUnitId})`)
+      .where(sql`${table.registrationMode} = 'DEMO'`),
+    uniqueIndex('gidc_unit_masters_demo_name_uq')
+      .on(sql`lower(${table.name})`)
+      .where(sql`${table.registrationMode} = 'DEMO'`),
     index('gidc_unit_masters_estate_status_idx').on(table.estateId, table.status),
     index('gidc_unit_masters_jurisdiction_status_idx').on(
       table.jurisdictionId,
@@ -767,6 +774,10 @@ export const gidcUnitMasters = pgTable(
     check(
       'gidc_unit_masters_status_ck',
       sql`${table.status} IN ('ACTIVE', 'SURRENDERED', 'CANCELLED', 'PENDING_REG')`,
+    ),
+    check(
+      'gidc_unit_masters_registration_mode_ck',
+      sql`${table.registrationMode} IN ('GIDC', 'DEMO')`,
     ),
   ],
 );
@@ -879,6 +890,98 @@ export const workflowRecords = pgTable(
   ],
 );
 
+export const ptPayments = pgTable(
+  'pt_payments',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    unitId: text('unit_id').notNull(),
+    statementId: text('statement_id').notNull(),
+    amount: numeric('amount', { precision: 12, scale: 2, mode: 'number' }).notNull(),
+    employeeCount: integer('employee_count').notNull(),
+    paymentMode: text('payment_mode').notNull(),
+    status: text('status').notNull().default('PENDING'),
+    idempotencyKey: text('idempotency_key').notNull(),
+    transactionId: text('transaction_id').notNull(),
+    receiptNumber: text('receipt_number'),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    confirmedAt: timestamp('confirmed_at', { withTimezone: true }),
+  },
+  (table) => [
+    uniqueIndex('pt_payments_unit_idempotency_uq').on(
+      table.unitId,
+      table.idempotencyKey,
+    ),
+    uniqueIndex('pt_payments_transaction_id_uq').on(table.transactionId),
+    uniqueIndex('pt_payments_receipt_number_uq').on(table.receiptNumber),
+    index('pt_payments_unit_status_idx').on(table.unitId, table.status),
+    check('pt_payments_amount_ck', sql`${table.amount} >= 0`),
+    check('pt_payments_employee_count_ck', sql`${table.employeeCount} > 0`),
+    check(
+      'pt_payments_status_ck',
+      sql`${table.status} IN ('PENDING', 'SUCCESS', 'FAILED')`,
+    ),
+    check(
+      'pt_payments_mode_ck',
+      sql`${table.paymentMode} IN ('UPI', 'CARD', 'NET_BANKING')`,
+    ),
+  ],
+);
+
+export const ptStatementLines = pgTable(
+  'pt_statement_lines',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    unitId: text('unit_id').notNull(),
+    statementId: text('statement_id').notNull(),
+    lineNumber: integer('line_number').notNull(),
+    employeeName: text('employee_name').notNull(),
+    ptAmount: numeric('pt_amount', { precision: 12, scale: 2, mode: 'number' }).notNull(),
+    status: text('status').notNull().default('UNPAID'),
+    paymentId: uuid('payment_id').references(() => ptPayments.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('pt_statement_lines_unit_statement_line_uq').on(
+      table.unitId,
+      table.statementId,
+      table.lineNumber,
+    ),
+    index('pt_statement_lines_unit_statement_idx').on(
+      table.unitId,
+      table.statementId,
+    ),
+    index('pt_statement_lines_unit_status_idx').on(table.unitId, table.status),
+    check('pt_statement_lines_pt_amount_ck', sql`${table.ptAmount} >= 0`),
+    check(
+      'pt_statement_lines_status_ck',
+      sql`${table.status} IN ('UNPAID', 'PENDING', 'PAID')`,
+    ),
+  ],
+);
+
+export const ptReceiptSequences = pgTable(
+  'pt_receipt_sequences',
+  {
+    unitId: text('unit_id').primaryKey(),
+    nextReceiptNumber: integer('next_receipt_number').notNull().default(1),
+    updatedAt: timestamp('updated_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    check(
+      'pt_receipt_sequences_next_number_ck',
+      sql`${table.nextReceiptNumber} > 0`,
+    ),
+  ],
+);
+
 export const schema = {
   users,
   units,
@@ -902,4 +1005,7 @@ export const schema = {
   auditLogEntries,
   unitLedgerEntries,
   workflowRecords,
+  ptPayments,
+  ptStatementLines,
+  ptReceiptSequences,
 };

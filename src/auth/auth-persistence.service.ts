@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
@@ -39,7 +40,10 @@ import {
   unitMemberships,
   users,
 } from '../database/schema.js';
-import { fingerprintPan } from '../database/pan-crypto.js';
+import {
+  encryptPrivateValue,
+  fingerprintPan,
+} from '../database/pan-crypto.js';
 import { requireSimulationEnabled } from '../common/runtime-config.js';
 
 const SESSION_LIFETIME_MS = 12 * 60 * 60 * 1000;
@@ -357,6 +361,244 @@ export class AuthPersistenceService {
         createdAt: now.toISOString(),
       },
     };
+  }
+
+  async registerDemoUnit(input: {
+    name: string;
+    code: string;
+    email: string;
+    password: string;
+  }): Promise<{ user: UserAccount; unitId: string; created: boolean }> {
+    const name = input.name.trim().replace(/\s+/g, ' ');
+    const code = input.code.trim().toUpperCase();
+    const email = input.email.trim().toLowerCase();
+    if (
+      name.length < 2 ||
+      name.length > 120 ||
+      !/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(code) ||
+      code.length > 64 ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
+      input.password.length < 8 ||
+      input.password.length > 128 ||
+      !/[a-z]/.test(input.password) ||
+      !/[A-Z]/.test(input.password) ||
+      !/[0-9]/.test(input.password)
+    ) {
+      throw new BadRequestException('Demo unit registration details are invalid.');
+    }
+
+    const passwordHash = await hashPasswordScrypt(input.password);
+    const now = new Date();
+    const panPlaceholder = `DEMO-${code}`;
+
+    try {
+      return await this.database.transaction(async (tx) => {
+        const [existingMaster] = await tx
+          .select({
+            id: gidcUnitMasters.id,
+            gidcUnitId: gidcUnitMasters.gidcUnitId,
+            name: gidcUnitMasters.name,
+            registrationMode: gidcUnitMasters.registrationMode,
+          })
+          .from(gidcUnitMasters)
+          .where(
+            or(
+              sql`lower(${gidcUnitMasters.gidcUnitId}) = ${code.toLowerCase()}`,
+              sql`lower(${gidcUnitMasters.name}) = ${name.toLowerCase()}`,
+            ),
+          )
+          .limit(1);
+
+        if (existingMaster) {
+          if (
+            existingMaster.registrationMode !== 'DEMO' ||
+            existingMaster.gidcUnitId.toUpperCase() !== code ||
+            existingMaster.name.toLowerCase() !== name.toLowerCase()
+          ) {
+            throw new ConflictException(
+              'Unit name or code is already registered.',
+            );
+          }
+          const [existingAuthUnit] = await tx
+            .select({ id: units.id })
+            .from(units)
+            .where(sql`upper(${units.gidcUnitId}) = ${code}`)
+            .limit(1);
+          const [existingUser] = await tx
+            .select()
+            .from(users)
+            .where(sql`lower(${users.email}) = ${email}`)
+            .limit(1);
+          if (!existingAuthUnit || !existingUser) {
+            throw new ConflictException(
+              'The existing demo unit is incomplete and requires administrator repair.',
+            );
+          }
+          const [grant] = await tx
+            .select({ id: roleGrants.id })
+            .from(roleGrants)
+            .where(
+              and(
+                eq(roleGrants.userId, existingUser.id),
+                eq(roleGrants.role, 'UNIT'),
+                eq(roleGrants.scopeType, 'UNIT'),
+                eq(roleGrants.scopeId, existingAuthUnit.id),
+              ),
+            )
+            .limit(1);
+          const [membership] = await tx
+            .select({ id: unitMemberships.id })
+            .from(unitMemberships)
+            .where(
+              and(
+                eq(unitMemberships.userId, existingUser.id),
+                eq(unitMemberships.unitId, existingAuthUnit.id),
+                isNull(unitMemberships.revokedAt),
+              ),
+            )
+            .limit(1);
+          if (
+            !grant ||
+            !membership ||
+            existingUser.status !== 'ACTIVE' ||
+            !existingUser.passwordHash
+          ) {
+            throw new ConflictException(
+              'The existing demo unit account is incomplete and requires administrator repair.',
+            );
+          }
+          return {
+            unitId: existingMaster.id,
+            created: false,
+            user: {
+              id: existingUser.id,
+              username: existingUser.username,
+              password: '',
+              fullName: existingUser.fullName,
+              role: 'UNIT',
+              subRole: 'SIGNATORY',
+              unitId: existingMaster.id,
+              email: existingUser.email,
+              mobile: existingUser.mobile,
+              designation: existingUser.designation,
+              active: true,
+              locked: false,
+              failedAttempts: existingUser.failedLoginAttempts,
+              createdAt: existingUser.createdAt.toISOString(),
+            },
+          };
+        }
+
+        const [existingEmail] = await tx
+          .select({ id: users.id })
+          .from(users)
+          .where(sql`lower(${users.email}) = ${email}`)
+          .limit(1);
+        if (existingEmail) {
+          throw new ConflictException('Email is already registered.');
+        }
+
+        const unitId = randomUUID();
+        const userId = randomUUID();
+        const fullName = `${name} Administrator`;
+        await tx.insert(units).values({
+          id: unitId,
+          gidcUnitId: code,
+          legalName: name,
+          panEncrypted: encryptPrivateValue(panPlaceholder),
+          estateCode: 'DEMO',
+          jurisdictionCode: 'DEMO',
+          status: 'ACTIVE',
+          createdAt: now,
+          updatedAt: now,
+        });
+        await tx.insert(gidcUnitMasters).values({
+          id: unitId,
+          gidcUnitId: code,
+          name,
+          estateId: 'DEMO',
+          plotNo: 'DEMO',
+          jurisdictionId: 'DEMO',
+          panEncrypted: encryptPrivateValue(panPlaceholder),
+          panFingerprint: fingerprintPan(panPlaceholder),
+          constitution: 'PROPRIETORSHIP',
+          registeredHeadcount: 0,
+          address: 'Demo tenant; not a verified GIDC address.',
+          bankAccountMasked: '****',
+          ifsc: 'DEMO0000000',
+          authorisedSignatoryName: fullName,
+          authorisedSignatoryMobile: '0000000000',
+          authorisedSignatoryEmail: email,
+          verifiedFirstLogin: true,
+          status: 'ACTIVE',
+          registrationMode: 'DEMO',
+          updatedAt: now,
+        });
+        await tx.insert(users).values({
+          id: userId,
+          username: email,
+          passwordHash,
+          fullName,
+          email,
+          mobile: '0000000000',
+          designation: 'Demo Unit Administrator',
+          status: 'ACTIVE',
+          failedLoginAttempts: 0,
+          createdAt: now,
+          updatedAt: now,
+          passwordChangedAt: now,
+        });
+        await tx.insert(roleGrants).values({
+          userId,
+          role: 'UNIT',
+          scopeType: 'UNIT',
+          scopeId: unitId,
+          grantedByUserId: userId,
+          grantedAt: now,
+          validFrom: now,
+        });
+        await tx.insert(unitMemberships).values({
+          userId,
+          unitId,
+          subRole: 'SIGNATORY',
+          grantedByUserId: userId,
+          grantedAt: now,
+        });
+
+        return {
+          unitId,
+          created: true,
+          user: {
+            id: userId,
+            username: email,
+            password: '',
+            fullName,
+            role: 'UNIT',
+            subRole: 'SIGNATORY',
+            unitId,
+            email,
+            mobile: '0000000000',
+            designation: 'Demo Unit Administrator',
+            active: true,
+            locked: false,
+            failedAttempts: 0,
+            createdAt: now.toISOString(),
+          },
+        };
+      });
+    } catch (error) {
+      if (
+        typeof error === 'object' &&
+        error !== null &&
+        'code' in error &&
+        error.code === '23505'
+      ) {
+        throw new ConflictException(
+          'Unit name, code, or email is already registered.',
+        );
+      }
+      throw error;
+    }
   }
 
   async createSubUser(

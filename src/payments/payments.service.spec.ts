@@ -24,6 +24,9 @@ function createHarness() {
   const db = {
     units: [unit],
     ptStatements: [],
+    ptStatementLines: [],
+    ptEmployeePayments: [],
+    ptReceiptSequences: {},
     challans: [],
     paymentExceptions: [],
     demands: [],
@@ -99,8 +102,8 @@ describe('PaymentsService PT statement workflow', () => {
       totalPt: 200,
       status: 'READY',
       employeePreview: [
-        { name: 'Example Employee', professionalTax: 200 },
-        { name: 'Second Employee', professionalTax: 0 },
+        { lineNumber: 1, name: 'Example Employee', professionalTax: 200 },
+        { lineNumber: 2, name: 'Second Employee', professionalTax: 0 },
       ],
     });
 
@@ -136,5 +139,118 @@ describe('PaymentsService PT statement workflow', () => {
         'Period 2026-09 | Employees 2 | Wages ₹30384 | PT ₹200 | Total ₹200 | Project RIL Z2 PROJECT, KUTCHH',
       ),
     });
+  });
+
+  it('previews row errors before import and persists only valid reviewed rows', async () => {
+    const { db, service, auth } = createHarness();
+    const invalidCsv =
+      'Employee Name,Professional Tax Amount\nExample Employee,200\n,100\nSecond Employee,not-a-number';
+    const preview = await service.previewPtStatement(
+      auth,
+      { unitId: 'unit-1', unitName: 'Yadav Construction', period: '2026-09' },
+      { originalname: 'employees.csv', buffer: Buffer.from(invalidCsv) },
+    );
+
+    expect(preview).toMatchObject({
+      employeeCount: 1,
+      rowCount: 3,
+      errors: [
+        { rowNumber: 3, message: 'Employee name is required.' },
+        {
+          rowNumber: 4,
+          message:
+            'PT must be a non-negative amount with at most two decimal places.',
+        },
+      ],
+    });
+    await expect(
+      service.importPtStatement(
+        auth,
+        { unitId: 'unit-1', unitName: 'Yadav Construction', period: '2026-09' },
+        { originalname: 'employees.csv', buffer: Buffer.from(invalidCsv) },
+      ),
+    ).rejects.toThrow('Fix 2 invalid CSV row(s)');
+    expect(db.ptStatements).toHaveLength(0);
+    expect(db.ptStatementLines).toHaveLength(0);
+  });
+
+  it('simulates pay-all and produces one idempotent, unit-scoped receipt', async () => {
+    process.env.PTERP_DEPLOYMENT_ENV = 'test';
+    const { db, service, auth } = createHarness();
+    const statement = await service.importPtStatement(
+      auth,
+      {
+        unitId: 'unit-1',
+        unitName: 'Yadav Construction',
+        period: '2026-09',
+      },
+      { originalname: 'employees.csv', buffer: Buffer.from(csv) },
+    );
+    const order = await service.createPtPaymentOrder(auth, statement.id, {
+      paymentMode: 'UPI',
+      idempotencyKey: 'pt-payment-integration-001',
+    });
+    expect(order.payment).toMatchObject({
+      amount: 200,
+      employeeCount: 2,
+      status: 'PENDING',
+    });
+    const completed = await service.confirmPtPayment(
+      auth,
+      statement.id,
+      order.payment.id,
+      'SUCCESS',
+    );
+    const replay = await service.confirmPtPayment(
+      auth,
+      statement.id,
+      order.payment.id,
+      'SUCCESS',
+    );
+
+    expect(completed.payment).toMatchObject({
+      status: 'SUCCESS',
+      receiptNumber: expect.stringMatching(/^RCPT-/),
+    });
+    expect(replay.payment.receiptNumber).toBe(completed.payment.receiptNumber);
+    expect(db.ptReceiptSequences['unit-1']).toBe(2);
+    expect(db.ptStatementLines.every((line) => line.status === 'PAID')).toBe(true);
+
+    const receipt = await service.getPtPaymentReceipt(
+      auth,
+      statement.id,
+      order.payment.id,
+    );
+    expect(receipt.employees.map((employee) => employee.employeeName)).toEqual([
+      'Example Employee',
+      'Second Employee',
+    ]);
+  });
+
+  it('releases reserved employees after a simulated payment failure', async () => {
+    process.env.PTERP_DEPLOYMENT_ENV = 'test';
+    const { db, service, auth } = createHarness();
+    const statement = await service.importPtStatement(
+      auth,
+      { unitId: 'unit-1', unitName: 'Yadav Construction', period: '2026-09' },
+      { originalname: 'employees.csv', buffer: Buffer.from(csv) },
+    );
+    const [employee] = db.ptStatementLines;
+    const order = await service.createPtPaymentOrder(auth, statement.id, {
+      lineIds: [employee.id],
+      paymentMode: 'CARD',
+      idempotencyKey: 'pt-payment-failure-001',
+    });
+
+    await service.confirmPtPayment(
+      auth,
+      statement.id,
+      order.payment.id,
+      'FAILED',
+    );
+
+    expect(db.ptEmployeePayments[0].status).toBe('FAILED');
+    expect(db.ptStatementLines[0]).toMatchObject({ status: 'UNPAID' });
+    expect(db.ptStatementLines[0]).not.toHaveProperty('paymentId');
   });
 });

@@ -75,6 +75,19 @@ export class AuthController {
     return this.authService.registerUnitLogin(body);
   }
 
+  @Post('register-demo-unit')
+  registerDemoUnit(
+    @Body()
+    body: {
+      name: string;
+      code: string;
+      email: string;
+      password: string;
+    },
+  ) {
+    return this.authService.registerDemoUnit(body);
+  }
+
   @UseGuards(SessionAuthGuard)
   @Get('users')
   listUsers(@Req() req: RequestWithAuth) {

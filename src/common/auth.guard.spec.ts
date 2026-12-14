@@ -10,6 +10,7 @@ import type {
   AuthPersistenceService,
   PersistedAuthContext,
 } from '../auth/auth-persistence.service.js';
+import { StorageService } from './storage.service.js';
 import type { UserAccount } from './types.js';
 
 describe('session secret configuration', () => {
@@ -97,5 +98,58 @@ describe('production session context', () => {
     expect(request.auth?.delegatedJurisdictionIds).toEqual(
       persisted.delegatedJurisdictionIds,
     );
+  });
+
+  it('resolves PostgreSQL-backed sessions in local mode', async () => {
+    process.env.NODE_ENV = 'test';
+    const user: UserAccount = {
+      id: 'yadav-user-id',
+      username: 'yadav@admin.com',
+      password: '',
+      fullName: 'Yadav Construction Administrator',
+      role: 'UNIT',
+      unitId: 'yadav-unit-id',
+      email: 'yadav@admin.com',
+      mobile: '+15555550100',
+      designation: 'Demo Unit Administrator',
+      active: true,
+      locked: false,
+      failedAttempts: 0,
+      createdAt: new Date().toISOString(),
+    };
+    const persisted: PersistedAuthContext = {
+      user,
+      roleGrantId: 'unit-role-grant',
+      scopeType: 'UNIT',
+      scopeId: user.unitId ?? null,
+      authorisedUnitIds: [user.unitId ?? ''],
+      authorisedUnitServices: {},
+      delegatedFromUserIds: [],
+      delegatedJurisdictionIds: [],
+    };
+    const persistence = {
+      resolveSession: vi.fn().mockResolvedValue(persisted),
+    };
+    const guard = new SessionAuthGuard(
+      new StorageService(),
+      new Reflector(),
+      persistence as unknown as AuthPersistenceService,
+    );
+    const request = {
+      headers: { authorization: 'Bearer persisted-session-token' },
+    } as RequestWithAuth;
+    const handler = () => undefined;
+    class TestController {}
+    const context = {
+      switchToHttp: () => ({ getRequest: () => request }),
+      getHandler: () => handler,
+      getClass: () => TestController,
+    } as unknown as ExecutionContext;
+
+    await expect(guard.canActivate(context)).resolves.toBe(true);
+    expect(persistence.resolveSession).toHaveBeenCalledWith(
+      'persisted-session-token',
+    );
+    expect(request.auth?.authorisedUnitIds).toEqual(['yadav-unit-id']);
   });
 });
