@@ -74,9 +74,7 @@ export class AuthService {
 
     const deploymentEnvironment = getDeploymentEnvironment();
     if (process.env.NODE_ENV === 'production') {
-      return (
-        deploymentEnvironment === 'staging' && isSimulationEnabled()
-      );
+      return deploymentEnvironment === 'staging' && isSimulationEnabled();
     }
 
     return deploymentEnvironment !== 'production';
@@ -95,9 +93,16 @@ export class AuthService {
     }
 
     return Object.entries(DEMO_ACCOUNT_ROLES).flatMap(([username, role]) => {
-      const user = this.storage.db.users.find(
-        (candidate) => candidate.role === role && candidate.active,
-      );
+      const user =
+        this.storage.db.users.find(
+          (candidate) =>
+            candidate.username.toLowerCase() === username && candidate.active,
+        ) ??
+        (username === 'yadav@admin.com'
+          ? undefined
+          : this.storage.db.users.find(
+              (candidate) => candidate.role === role && candidate.active,
+            ));
       return user
         ? [
             {
@@ -115,7 +120,11 @@ export class AuthService {
     });
   }
 
-  async initiateLogin(username: string, password: string, ipAddress = 'unknown') {
+  async initiateLogin(
+    username: string,
+    password: string,
+    ipAddress = 'unknown',
+  ) {
     const normalizedUsername = username.trim().toLowerCase();
     const isDemoAccount = Object.hasOwn(DEMO_ACCOUNT_ROLES, normalizedUsername);
     if (process.env.NODE_ENV === 'production') {
@@ -133,17 +142,18 @@ export class AuthService {
     }
 
     const demoRole =
-      DEMO_ACCOUNT_ROLES[
-        normalizedUsername as keyof typeof DEMO_ACCOUNT_ROLES
-      ];
-    const user = demoRole
-      ? this.storage.db.users.find(
-          (candidate) => candidate.role === demoRole && candidate.active,
-        )
-      : this.storage.db.users.find(
-          (candidate) =>
-            candidate.username.toLowerCase() === normalizedUsername,
-        );
+      DEMO_ACCOUNT_ROLES[normalizedUsername as keyof typeof DEMO_ACCOUNT_ROLES];
+    const user =
+      this.storage.db.users.find(
+        (candidate) =>
+          candidate.username.toLowerCase() === normalizedUsername &&
+          candidate.active,
+      ) ??
+      (demoRole && normalizedUsername !== 'yadav@admin.com'
+        ? this.storage.db.users.find(
+            (candidate) => candidate.role === demoRole && candidate.active,
+          )
+        : undefined);
     if (!user) {
       throw new UnauthorizedException('Invalid user ID or password');
     }
@@ -152,9 +162,10 @@ export class AuthService {
         'Account locked after repeated failed attempts. Contact Helpdesk.',
       );
     }
-    const passwordMatches = demoRole
-      ? password === 'admin1234'
-      : user.password === password;
+    const passwordMatches =
+      demoRole && normalizedUsername !== 'yadav@admin.com'
+        ? password === 'admin1234'
+        : user.password === password;
     if (!passwordMatches) {
       user.failedAttempts += 1;
       if (user.failedAttempts >= 5) {
@@ -764,12 +775,11 @@ export class AuthService {
           'PostgreSQL authorisation records are unavailable.',
         );
       }
-      const record =
-        await this.authPersistence.decideAssociateAuthorisation(
-          auth.user,
-          id,
-          decision,
-        );
+      const record = await this.authPersistence.decideAssociateAuthorisation(
+        auth.user,
+        id,
+        decision,
+      );
       await this.audit.log({
         actorId: auth.user.id,
         actorName: auth.user.fullName,
@@ -963,10 +973,9 @@ export class AuthService {
           'PostgreSQL login history is unavailable.',
         );
       }
-      const all =
-        ['SYSTEM_ADMIN', 'LEADERSHIP_AUDITOR', 'HELPDESK'].includes(
-          auth.user.role,
-        );
+      const all = ['SYSTEM_ADMIN', 'LEADERSHIP_AUDITOR', 'HELPDESK'].includes(
+        auth.user.role,
+      );
       return this.authPersistence.listLoginHistory(
         all ? undefined : auth.user.id,
       );

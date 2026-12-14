@@ -1,6 +1,10 @@
 import { ServiceUnavailableException } from '@nestjs/common';
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { isSimulationEnabled, requireSimulationEnabled } from '../common/runtime-config.js';
+import {
+  isSimulationEnabled,
+  requireSimulationEnabled,
+} from '../common/runtime-config.js';
+import { YADAV_DEMO_ACCOUNT_ID } from './demo-accounts.js';
 
 export const AUTH_OTP_PROVIDER = Symbol('AUTH_OTP_PROVIDER');
 
@@ -46,10 +50,16 @@ export class SimulatedOtpProvider implements OtpProvider {
   }> {
     requireSimulationEnabled('OTP');
     const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
+    const yadavDemo = this.isYadavDemoEnabled(input.userId);
     return {
-      providerReference: input.challengeId,
+      providerReference: yadavDemo
+        ? `yadav-demo:${input.challengeId}`
+        : input.challengeId,
       expiresAt,
-      simulationCode: this.codeFor(input.challengeId),
+      simulationCode: this.codeFor(
+        input.challengeId,
+        yadavDemo ? YADAV_DEMO_ACCOUNT_ID : undefined,
+      ),
     };
   }
 
@@ -58,17 +68,47 @@ export class SimulatedOtpProvider implements OtpProvider {
     otp: string;
   }): Promise<boolean> {
     if (!isSimulationEnabled()) return false;
-    if (!/^\d{6}$/.test(input.otp)) return false;
-    const expected = Buffer.from(this.codeFor(input.providerReference));
+    const isYadavDemo = input.providerReference.startsWith('yadav-demo:');
+    const challengeId = isYadavDemo
+      ? input.providerReference.slice('yadav-demo:'.length)
+      : input.providerReference;
+    const expectedCode = this.codeFor(
+      challengeId,
+      isYadavDemo ? YADAV_DEMO_ACCOUNT_ID : undefined,
+    );
+    if (
+      !/^\d{4,6}$/.test(input.otp) ||
+      input.otp.length !== expectedCode.length
+    ) {
+      return false;
+    }
+    const expected = Buffer.from(expectedCode);
     const actual = Buffer.from(input.otp);
     return timingSafeEqual(expected, actual);
   }
 
-  private codeFor(challengeId: string): string {
+  private isYadavDemoEnabled(userId: string): boolean {
+    return (
+      userId === YADAV_DEMO_ACCOUNT_ID &&
+      process.env.PTERP_DEMO_AUTH_ENABLED === 'true' &&
+      process.env.PTERP_DEPLOYMENT_ENV === 'staging'
+    );
+  }
+
+  private codeFor(challengeId: string, userId?: string): string {
     if (
       process.env.PTERP_DEMO_AUTH_ENABLED === 'true' &&
       process.env.PTERP_DEPLOYMENT_ENV === 'staging'
     ) {
+      if (userId === YADAV_DEMO_ACCOUNT_ID) {
+        const code = process.env.PTERP_YADAV_DEMO_OTP;
+        if (!code || !/^\d{4}$/.test(code)) {
+          throw new ServiceUnavailableException(
+            'PTERP_YADAV_DEMO_OTP must be a four-digit code for the Yadav staging demo account.',
+          );
+        }
+        return code;
+      }
       return '123456';
     }
 

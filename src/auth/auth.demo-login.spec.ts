@@ -60,11 +60,28 @@ describe('AuthService demo logins', () => {
     for (const [email, expectedRole] of demoAccounts) {
       const authService = createAuthService();
       const challenge = await authService.initiateLogin(email, 'admin1234');
-      const session = await authService.verifyOtpAndCreateSession(challenge.challengeId, '123456');
+      const session = await authService.verifyOtpAndCreateSession(
+        challenge.challengeId,
+        '123456',
+      );
 
       expect(challenge.demoOtpHint).toBe('123456');
       expect(session.user.role).toBe(expectedRole);
     }
+  });
+
+  it('does not alias Yadav to the generic local unit demo account', async () => {
+    process.env.NODE_ENV = 'test';
+    process.env.PTERP_DEPLOYMENT_ENV = 'test';
+    process.env.PTERP_DEMO_AUTH_ENABLED = 'true';
+    const authService = createAuthService();
+
+    await expect(authService.listDemoPersonas()).resolves.not.toContainEqual(
+      expect.objectContaining({ username: 'yadav@admin.com' }),
+    );
+    await expect(
+      authService.initiateLogin('yadav@admin.com', 'admin1234'),
+    ).rejects.toThrow('Invalid user ID or password');
   });
 
   it('does not expose demo accounts or accept demo credentials when disabled', async () => {
@@ -74,9 +91,9 @@ describe('AuthService demo logins', () => {
     const authService = createAuthService();
 
     await expect(authService.listDemoPersonas()).resolves.toEqual([]);
-    await expect(authService.initiateLogin('unit@admin.com', 'admin1234')).rejects.toThrow(
-      'Demo authentication is disabled.',
-    );
+    await expect(
+      authService.initiateLogin('unit@admin.com', 'admin1234'),
+    ).rejects.toThrow('Demo authentication is disabled.');
   });
 
   it('keeps demo credentials disabled in production even when explicitly enabled', async () => {
@@ -87,8 +104,8 @@ describe('AuthService demo logins', () => {
     process.env.NODE_ENV = 'production';
 
     await expect(authService.listDemoPersonas()).resolves.toEqual([]);
-    await expect(authService.initiateLogin('unit@admin.com', 'admin1234')).rejects.toThrow(
-      'Demo authentication is disabled.',
-    );
+    await expect(
+      authService.initiateLogin('unit@admin.com', 'admin1234'),
+    ).rejects.toThrow('Demo authentication is disabled.');
   });
 });

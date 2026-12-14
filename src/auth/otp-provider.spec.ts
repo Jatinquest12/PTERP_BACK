@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { YADAV_DEMO_ACCOUNT_ID } from './demo-accounts.js';
 import { SimulatedOtpProvider } from './otp-provider.js';
 
 const originalDeploymentEnvironment = process.env.PTERP_DEPLOYMENT_ENV;
@@ -6,25 +7,34 @@ const originalNodeEnvironment = process.env.NODE_ENV;
 const originalSimulationMode = process.env.PTERP_SIMULATION_MODE;
 const originalSimulationSecret = process.env.PTERP_SIMULATION_SECRET;
 const originalDemoAuthEnabled = process.env.PTERP_DEMO_AUTH_ENABLED;
+const originalYadavDemoOtp = process.env.PTERP_YADAV_DEMO_OTP;
 
 afterEach(() => {
-  if (originalDeploymentEnvironment === undefined) delete process.env.PTERP_DEPLOYMENT_ENV;
+  if (originalDeploymentEnvironment === undefined)
+    delete process.env.PTERP_DEPLOYMENT_ENV;
   else process.env.PTERP_DEPLOYMENT_ENV = originalDeploymentEnvironment;
   if (originalNodeEnvironment === undefined) delete process.env.NODE_ENV;
   else process.env.NODE_ENV = originalNodeEnvironment;
-  if (originalSimulationMode === undefined) delete process.env.PTERP_SIMULATION_MODE;
+  if (originalSimulationMode === undefined)
+    delete process.env.PTERP_SIMULATION_MODE;
   else process.env.PTERP_SIMULATION_MODE = originalSimulationMode;
-  if (originalSimulationSecret === undefined) delete process.env.PTERP_SIMULATION_SECRET;
+  if (originalSimulationSecret === undefined)
+    delete process.env.PTERP_SIMULATION_SECRET;
   else process.env.PTERP_SIMULATION_SECRET = originalSimulationSecret;
-  if (originalDemoAuthEnabled === undefined) delete process.env.PTERP_DEMO_AUTH_ENABLED;
+  if (originalDemoAuthEnabled === undefined)
+    delete process.env.PTERP_DEMO_AUTH_ENABLED;
   else process.env.PTERP_DEMO_AUTH_ENABLED = originalDemoAuthEnabled;
+  if (originalYadavDemoOtp === undefined)
+    delete process.env.PTERP_YADAV_DEMO_OTP;
+  else process.env.PTERP_YADAV_DEMO_OTP = originalYadavDemoOtp;
 });
 
 describe('SimulatedOtpProvider', () => {
   it('delivers a verifiable six-digit code only in explicitly enabled staging', async () => {
     process.env.PTERP_DEPLOYMENT_ENV = 'staging';
     process.env.PTERP_SIMULATION_MODE = 'true';
-    process.env.PTERP_SIMULATION_SECRET = 'test-secret-with-more-than-32-characters';
+    process.env.PTERP_SIMULATION_SECRET =
+      'test-secret-with-more-than-32-characters';
 
     const provider = new SimulatedOtpProvider();
     const challenge = await provider.sendOtp({
@@ -83,5 +93,40 @@ describe('SimulatedOtpProvider', () => {
         otp: '123456',
       }),
     ).resolves.toBe(true);
+  });
+
+  it('uses a four-digit OTP only for the Yadav staging demo account', async () => {
+    process.env.PTERP_DEPLOYMENT_ENV = 'staging';
+    process.env.PTERP_SIMULATION_MODE = 'true';
+    process.env.PTERP_DEMO_AUTH_ENABLED = 'true';
+    process.env.PTERP_YADAV_DEMO_OTP = '1234';
+
+    const provider = new SimulatedOtpProvider();
+    const yadavChallenge = await provider.sendOtp({
+      userId: YADAV_DEMO_ACCOUNT_ID,
+      mobile: '+15555550100',
+      challengeId: 'yadav-challenge',
+    });
+
+    expect(yadavChallenge.simulationCode).toBe('1234');
+    await expect(
+      provider.verifyOtp({
+        providerReference: yadavChallenge.providerReference,
+        otp: '1234',
+      }),
+    ).resolves.toBe(true);
+    await expect(
+      provider.verifyOtp({
+        providerReference: yadavChallenge.providerReference,
+        otp: '123456',
+      }),
+    ).resolves.toBe(false);
+
+    const otherChallenge = await provider.sendOtp({
+      userId: 'another-demo-user',
+      mobile: '+15555550101',
+      challengeId: 'other-challenge',
+    });
+    expect(otherChallenge.simulationCode).toBe('123456');
   });
 });

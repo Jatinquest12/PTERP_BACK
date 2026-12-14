@@ -17,6 +17,7 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
     "db:seed-demo-accounts": "node scripts/seed-demo-accounts.mjs",
+    "db:seed-yadav-demo-unit": "node scripts/seed-yadav-demo-unit.mjs",
     "db:bootstrap-admin": "node scripts/bootstrap-admin.mjs",
     "db:migrate:auth-profiles": "node scripts/migrate-auth-profiles.mjs",
     "db:migrate:employee-payroll": "node scripts/migrate-employee-payroll.mjs",

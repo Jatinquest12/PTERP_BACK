@@ -3,10 +3,7 @@ import { existsSync } from 'node:fs';
 import pg from 'pg';
 import { hashPasswordScrypt } from '../dist/auth/auth-persistence.service.js';
 import { DEMO_ACCOUNT_ROLES } from '../dist/auth/demo-accounts.js';
-import {
-  encryptPan,
-  fingerprintPan,
-} from '../dist/database/pan-crypto.js';
+import { encryptPan, fingerprintPan } from '../dist/database/pan-crypto.js';
 
 if (existsSync('.env')) process.loadEnvFile('.env');
 
@@ -53,16 +50,16 @@ function stableUuid(value) {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-const demoUsers = Object.entries(DEMO_ACCOUNT_ROLES).map(
-  ([username, role], index) => ({
+const demoUsers = Object.entries(DEMO_ACCOUNT_ROLES)
+  .filter(([username]) => username !== 'yadav@admin.com')
+  .map(([username, role], index) => ({
     username,
     role,
     id: stableUuid(`user:${username}`),
     fullName: `Demo ${role.replaceAll('_', ' ')}`,
     designation: `Prototype ${role.replaceAll('_', ' ')}`,
     mobile: `+155555501${String(index + 1).padStart(2, '0')}`,
-  }),
-);
+  }));
 const usersByName = new Map(demoUsers.map((user) => [user.username, user]));
 const unitUser = usersByName.get('unit@admin.com');
 const associateUser = usersByName.get('associate@admin.com');
@@ -177,7 +174,14 @@ try {
        authorised_signatory_email = EXCLUDED.authorised_signatory_email,
        status = 'ACTIVE',
        updated_at = now()`,
-    [unitMasterId, gidcUnitId, estateId, jurisdictionId, encryptedPan, panFingerprint],
+    [
+      unitMasterId,
+      gidcUnitId,
+      estateId,
+      jurisdictionId,
+      encryptedPan,
+      panFingerprint,
+    ],
   );
 
   const userIds = new Map();

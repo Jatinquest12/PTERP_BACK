@@ -281,17 +281,17 @@ Demo sign-in is disabled by default. To enable it locally, set
 `PTERP_DEMO_AUTH_ENABLED=true` in `.env`, restart the backend, and use password
 `admin1234` with OTP `123456`:
 
-| Role | Demo login |
-| --- | --- |
-| Unit | `unit@admin.com` |
-| Associate | `associate@admin.com` |
-| PT officer | `pto@admin.com` |
-| Appellate authority | `appeal@admin.com` |
-| GIDC admin officer | `gidc@admin.com` |
-| Accounts officer | `accounts@admin.com` |
-| Leadership auditor | `auditor@admin.com` |
-| System administrator | `sysadmin@admin.com` |
-| Helpdesk | `helpdesk@admin.com` |
+| Role                 | Demo login            |
+| -------------------- | --------------------- |
+| Unit                 | `unit@admin.com`      |
+| Associate            | `associate@admin.com` |
+| PT officer           | `pto@admin.com`       |
+| Appellate authority  | `appeal@admin.com`    |
+| GIDC admin officer   | `gidc@admin.com`      |
+| Accounts officer     | `accounts@admin.com`  |
+| Leadership auditor   | `auditor@admin.com`   |
+| System administrator | `sysadmin@admin.com`  |
+| Helpdesk             | `helpdesk@admin.com`  |
 
 These are shared demo credentials, not real user accounts. Keep them out of a
 deployment where `PTERP_DEPLOYMENT_ENV=production`.
@@ -335,6 +335,54 @@ These shared accounts are public test identities with broad role permissions; do
 not use this mode with real data, real OTP delivery, or live payment/e-sign providers.
 When finished, set `PTERP_DEPLOYMENT_ENV=production`, turn off demo auth and
 simulation, and remove the seeded demo accounts/database before accepting real users.
+
+#### Yadav Construction staging unit
+
+To create only the Yadav Construction unit and its signatory account, use a separate
+staging database with the staging flags above. This provisioner creates no employee,
+payroll, return, or payment records. It requires an existing estate and jurisdiction
+pair; use their IDs from `gidc_estates` and `gidc_jurisdictions`. If the configured
+GIDC Unit ID already exists, its legal name, PAN, estate, jurisdiction, and active
+status must match or provisioning stops without changing data.
+
+Set the following values in the staging service's secure environment. Do not commit
+the PAN, password, OTP, database URL, or encryption key to source control:
+
+```text
+PTERP_YADAV_DEMO_CONFIRMATION=STAGING_ONLY
+PTERP_YADAV_DEMO_PASSWORD=<staging-only password, 8-128 characters>
+PTERP_YADAV_DEMO_OTP=<staging-only four-digit OTP>
+PTERP_YADAV_GIDC_UNIT_ID=<actual GIDC unit identifier>
+PTERP_YADAV_PAN=<actual unit PAN>
+PTERP_YADAV_ESTATE_ID=<existing estate ID>
+PTERP_YADAV_JURISDICTION_ID=<matching jurisdiction ID>
+PTERP_YADAV_PLOT_NO=<actual plot number>
+PTERP_YADAV_ADDRESS=<actual registered address>
+PTERP_YADAV_CONSTITUTION=<PRIVATE_LIMITED|LLP|PARTNERSHIP|PROPRIETORSHIP|PUBLIC_LIMITED>
+PTERP_YADAV_REGISTERED_HEADCOUNT=<non-negative integer>
+PTERP_YADAV_BANK_ACCOUNT_MASKED=<masked account ending in its final four digits>
+PTERP_YADAV_IFSC=<actual IFSC>
+PTERP_YADAV_SIGNATORY_NAME=<authorised signatory name>
+PTERP_YADAV_MOBILE=<authorised signatory mobile>
+```
+
+The service must also have `DATABASE_URL` and `PTERP_PAN_ENCRYPTION_KEY` configured.
+After applying migrations and building the backend, run this once from the backend
+directory against the staging database:
+
+```bash
+npm run db:migrate
+npm run build
+npm run db:seed-yadav-demo-unit
+```
+
+The script requires `NODE_ENV=production`, `PTERP_DEPLOYMENT_ENV=staging`,
+`PTERP_DEMO_AUTH_ENABLED=true`, and `PTERP_SIMULATION_MODE=true`. It hashes the
+password, encrypts and fingerprints the PAN, uses a dedicated unit-scoped signatory
+account, and runs its database writes transactionally. The account is
+`yadav@admin.com`; its configured four-digit OTP is restricted to that account in
+staging. Disable demo authentication and simulation and remove the staging data
+before accepting real users.
 
 For DB-backed integration tests, configure `TEST_DATABASE_URL` to a dedicated
 PostgreSQL test database, apply migrations to it with `DATABASE_URL` set to the same
