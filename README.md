@@ -351,7 +351,7 @@ the PAN, password, OTP, database URL, or encryption key to source control:
 ```text
 PTERP_YADAV_DEMO_CONFIRMATION=STAGING_ONLY
 PTERP_YADAV_DEMO_PASSWORD=<staging-only password, 8-128 characters>
-PTERP_YADAV_DEMO_OTP=<staging-only four-digit OTP>
+PTERP_YADAV_DEMO_OTP=<staging-only six-digit OTP>
 PTERP_YADAV_GIDC_UNIT_ID=<actual GIDC unit identifier>
 PTERP_YADAV_PAN=<actual unit PAN>
 PTERP_YADAV_ESTATE_ID=<existing estate ID>
@@ -380,7 +380,7 @@ The script requires `NODE_ENV=production`, `PTERP_DEPLOYMENT_ENV=staging`,
 `PTERP_DEMO_AUTH_ENABLED=true`, and `PTERP_SIMULATION_MODE=true`. It hashes the
 password, encrypts and fingerprints the PAN, uses a dedicated unit-scoped signatory
 account, and runs its database writes transactionally. The account is
-`yadav@admin.com`; its configured four-digit OTP is restricted to that account in
+`yadav@admin.com`; its configured six-digit OTP is restricted to that account in
 staging. Disable demo authentication and simulation and remove the staging data
 before accepting real users.
 

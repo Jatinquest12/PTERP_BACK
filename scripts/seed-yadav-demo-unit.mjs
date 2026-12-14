@@ -63,8 +63,8 @@ if (password.length < 8 || password.length > 128) {
     'PTERP_YADAV_DEMO_PASSWORD must be between 8 and 128 characters.',
   );
 }
-if (!/^\d{4}$/.test(demoOtp)) {
-  throw new Error('PTERP_YADAV_DEMO_OTP must be exactly four digits.');
+if (!/^\d{6}$/.test(demoOtp)) {
+  throw new Error('PTERP_YADAV_DEMO_OTP must be exactly six digits.');
 }
 if (!/^[A-Z0-9-]{3,64}$/.test(gidcUnitId)) {
   throw new Error('PTERP_YADAV_GIDC_UNIT_ID has an invalid format.');

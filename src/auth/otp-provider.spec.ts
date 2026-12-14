@@ -95,11 +95,11 @@ describe('SimulatedOtpProvider', () => {
     ).resolves.toBe(true);
   });
 
-  it('uses a four-digit OTP only for the Yadav staging demo account', async () => {
+  it('uses a six-digit OTP only for the Yadav staging demo account', async () => {
     process.env.PTERP_DEPLOYMENT_ENV = 'staging';
     process.env.PTERP_SIMULATION_MODE = 'true';
     process.env.PTERP_DEMO_AUTH_ENABLED = 'true';
-    process.env.PTERP_YADAV_DEMO_OTP = '1234';
+    process.env.PTERP_YADAV_DEMO_OTP = '123456';
 
     const provider = new SimulatedOtpProvider();
     const yadavChallenge = await provider.sendOtp({
@@ -108,17 +108,17 @@ describe('SimulatedOtpProvider', () => {
       challengeId: 'yadav-challenge',
     });
 
-    expect(yadavChallenge.simulationCode).toBe('1234');
+    expect(yadavChallenge.simulationCode).toBe('123456');
     await expect(
       provider.verifyOtp({
         providerReference: yadavChallenge.providerReference,
-        otp: '1234',
+        otp: '123456',
       }),
     ).resolves.toBe(true);
     await expect(
       provider.verifyOtp({
         providerReference: yadavChallenge.providerReference,
-        otp: '123456',
+        otp: '1234',
       }),
     ).resolves.toBe(false);
 

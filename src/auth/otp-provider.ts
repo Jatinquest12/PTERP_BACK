@@ -102,9 +102,9 @@ export class SimulatedOtpProvider implements OtpProvider {
     ) {
       if (userId === YADAV_DEMO_ACCOUNT_ID) {
         const code = process.env.PTERP_YADAV_DEMO_OTP;
-        if (!code || !/^\d{4}$/.test(code)) {
+        if (!code || !/^\d{6}$/.test(code)) {
           throw new ServiceUnavailableException(
-            'PTERP_YADAV_DEMO_OTP must be a four-digit code for the Yadav staging demo account.',
+            'PTERP_YADAV_DEMO_OTP must be a six-digit code for the Yadav staging demo account.',
           );
         }
         return code;
