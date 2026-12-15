@@ -12,6 +12,7 @@ import type { AuthenticatedContext } from '../common/auth.guard.js';
 import { hasUnitPermission, maskPan } from '../common/rbac.js';
 import { StorageService } from '../common/storage.service.js';
 import type {
+  EmployeeBankProfile,
   EmployeeMonthlyPay,
   EmployeeRecord,
   HrPtSubmissionRecord,
@@ -23,6 +24,10 @@ import {
   buildMinimalXlsxBuffer,
   convertXlsxBufferToCsvText,
 } from '../payments/xlsx-reader.js';
+import {
+  looksLikeHrPayrollPtSheet,
+  parseHrPayrollPtSheet,
+} from '../payments/pt-statement-import.js';
 import { EngineService } from '../engine/engine.service.js';
 import { EmployeePersistenceService } from './employee-persistence.service.js';
 import { WorkflowPersistenceService } from '../database/workflow-persistence.service.js';
@@ -433,36 +438,8 @@ export class EmployeesService {
       );
     }
 
-    const looksLikePtStatement = lines.slice(0, 15).some((line) => {
-      const cols = parseEmployeeCsvLine(line).map((c) =>
-        c.toLowerCase().replace(/[^a-z0-9]/g, ''),
-      );
-      return (
-        (cols.includes('name') || cols.includes('employeename')) &&
-        (cols.includes('pt') ||
-          cols.includes('ptamount') ||
-          cols.includes('professionaltax') ||
-          cols.includes('professionaltaxamount') ||
-          cols.includes('proftax')) &&
-        !cols.includes('empcode') &&
-        !cols.includes('pan')
-      );
-    });
-    const looksLikePtRows =
-      lines.length >= 2 &&
-      lines.slice(1, 6).every((line) => {
-        const cols = parseEmployeeCsvLine(line);
-        return (
-          cols.length >= 5 &&
-          /^\d+$/.test(cols[0] ?? '') &&
-          !/^[A-Z]{5}[0-9]{4}[A-Z]$/i.test(cols[3] ?? '') &&
-          (cols[3] === '' || /^\d{1,2}(\.\d+)?$/.test(cols[3] ?? ''))
-        );
-      });
-    if (looksLikePtStatement || looksLikePtRows) {
-      throw new BadRequestException(
-        'This file is a Monthly PT Employee Statement (Sr. No. / Name / PT). Upload it in Payments -> Monthly PT Employee Statement or use the Employee Master template.',
-      );
+    if (looksLikeHrPayrollPtSheet(csvText)) {
+      return this.buildPayrollSheetBulkParse(unitId, csvText);
     }
 
     const normalizedHeaders = parseEmployeeCsvLine(lines[0]).map((c) =>
@@ -676,7 +653,175 @@ export class EmployeesService {
         : '';
 
     return {
+      detectedFormat: 'EMPLOYEE_MASTER' as const,
+      detectedPeriod: undefined as string | undefined,
+      detectedUnitName: undefined as string | undefined,
+      detectedProject: undefined as string | undefined,
+      totalSalary: undefined as number | undefined,
+      totalExtractedPt: undefined as number | undefined,
       totalRows: lines.length - 1,
+      validRows,
+      errors,
+      duplicateCount,
+      invalidCount,
+      errorReportCsv,
+    };
+  }
+
+  private async buildPayrollSheetBulkParse(unitId: string, csvText: string) {
+    const parsed = parseHrPayrollPtSheet(csvText);
+    const existingUnitEmployees = await this.persistence.listEmployees([unitId]);
+    const existingByName = new Map(
+      existingUnitEmployees.map((emp) => [
+        emp.name.trim().replace(/\s+/g, ' ').toLowerCase(),
+        emp,
+      ]),
+    );
+    const usedCodes = new Set(
+      existingUnitEmployees.map((emp) => emp.empCode.toUpperCase()),
+    );
+    const usedPans = new Set(
+      existingUnitEmployees.map((emp) => emp.pan.toUpperCase()),
+    );
+    const seenNamesInFile = new Set<string>();
+
+    const errors: Array<{
+      row: number;
+      empCode: string;
+      name?: string;
+      error: string;
+      kind: 'INVALID' | 'DUPLICATE';
+    }> = parsed.errors.map((err) => ({
+      row: err.rowNumber,
+      empCode: '-',
+      name: err.name ?? '-',
+      error: err.message,
+      kind: 'INVALID' as const,
+    }));
+
+    const validRows: Array<{
+      row: number;
+      mode: 'CREATE' | 'UPDATE';
+      existingId?: string;
+      empCode: string;
+      name: string;
+      email?: string;
+      mobile?: string;
+      gender: EmployeeRecord['gender'];
+      pan: string;
+      address?: string;
+      designation?: string;
+      department?: string;
+      joiningDate: string;
+      payHeads: EmployeeRecord['payHeads'];
+      exemptionCategory: string;
+      lopDays?: number;
+      payableDays?: number;
+      salaryTotal?: number;
+      netPayableSalary?: number;
+      pfDeduction?: number;
+      esicDeduction?: number;
+      bankAccountNo?: string;
+      bankName?: string;
+      ifscCode?: string;
+      extractedPt?: number;
+    }> = [];
+
+    let panSeq = 1;
+    let codeSeq = 1;
+    const nextUniqueCode = (serialNo: string) => {
+      const numeric = /^\d+$/.test(serialNo) ? Number(serialNo) : codeSeq;
+      let candidate = `EMP-${String(numeric).padStart(3, '0')}`;
+      while (usedCodes.has(candidate)) {
+        codeSeq += 1;
+        candidate = `EMP-${String(codeSeq).padStart(3, '0')}`;
+      }
+      usedCodes.add(candidate);
+      return candidate;
+    };
+    const nextUniquePan = () => {
+      while (true) {
+        const candidate = `DEMOP${String(panSeq).padStart(4, '0')}A`;
+        panSeq += 1;
+        if (!usedPans.has(candidate)) {
+          usedPans.add(candidate);
+          return candidate;
+        }
+      }
+    };
+
+    for (const row of parsed.rows) {
+      const normalizedName = row.name.toLowerCase();
+      if (seenNamesInFile.has(normalizedName)) {
+        errors.push({
+          row: row.rowNumber,
+          empCode: '-',
+          name: row.name,
+          error: 'Duplicate employee name within uploaded sheet',
+          kind: 'DUPLICATE',
+        });
+        continue;
+      }
+      seenNamesInFile.add(normalizedName);
+
+      const existing = existingByName.get(normalizedName);
+      const empCode = existing ? existing.empCode : nextUniqueCode(row.serialNo);
+      const pan = existing ? existing.pan : nextUniquePan();
+
+      validRows.push({
+        row: row.rowNumber,
+        mode: existing ? 'UPDATE' : 'CREATE',
+        existingId: existing?.id,
+        empCode,
+        name: row.name,
+        gender: existing?.gender ?? 'MALE',
+        pan,
+        designation: row.designation ?? existing?.designation,
+        department: row.department ?? existing?.department,
+        joiningDate: existing?.joiningDate ?? '2026-04-01',
+        payHeads: {
+          basic: row.basicPay,
+          da: row.daPay,
+          hra: row.hraPay,
+          bonus: row.bonusPay,
+          otherAllowance: row.otherAllowancePay,
+        },
+        exemptionCategory: existing?.exemptionCategory ?? 'NONE',
+        lopDays: row.lopDays,
+        payableDays: row.payableDays,
+        salaryTotal: row.salaryTotal,
+        netPayableSalary: row.netPayableSalary,
+        pfDeduction: row.pfDeduction,
+        esicDeduction: row.esicDeduction,
+        bankAccountNo: row.bankAccountNo,
+        bankName: row.bankName,
+        ifscCode: row.ifscCode,
+        extractedPt: row.extractedPt,
+      });
+    }
+
+    const duplicateCount = errors.filter((e) => e.kind === 'DUPLICATE').length;
+    const invalidCount = errors.filter((e) => e.kind === 'INVALID').length;
+    const errorReportCsv =
+      errors.length > 0
+        ? [
+            'Row,EmpCode,Name,Type,Error',
+            ...errors.map(
+              (error) =>
+                `${error.row},"${error.empCode}","${error.name ?? '-'}",${error.kind},"${error.error.replace(/"/g, '""')}"`,
+            ),
+          ].join('\n')
+        : '';
+
+    return {
+      detectedFormat: 'PAYROLL_PT_SHEET' as const,
+      detectedPeriod: parsed.metadata.period,
+      detectedUnitName: parsed.metadata.unitName,
+      detectedProject: parsed.metadata.projectName,
+      totalSalary: parsed.totalSalary,
+      totalNetPayableSalary: parsed.totalNetPayableSalary,
+      totalExtractedPt: parsed.totalExtractedPt,
+      totalRows: parsed.totalRows,
       validRows,
       errors,
       duplicateCount,
@@ -698,6 +843,16 @@ export class EmployeesService {
     const newCount = parsed.validRows.filter((r) => r.mode === 'CREATE').length;
     const updateCount = parsed.validRows.filter((r) => r.mode === 'UPDATE').length;
     return {
+      detectedFormat: parsed.detectedFormat,
+      detectedPeriod: parsed.detectedPeriod,
+      detectedUnitName: parsed.detectedUnitName,
+      detectedProject: parsed.detectedProject,
+      totalSalary: parsed.totalSalary,
+      totalNetPayableSalary:
+        'totalNetPayableSalary' in parsed
+          ? parsed.totalNetPayableSalary
+          : undefined,
+      totalExtractedPt: parsed.totalExtractedPt,
       totalRows: parsed.totalRows,
       validCount: parsed.validRows.length,
       newCount,
@@ -731,6 +886,12 @@ export class EmployeesService {
     let importedCount = 0;
     let updatedCount = 0;
     let skippedCount = 0;
+    const existingBanks =
+      parsed.detectedFormat === 'PAYROLL_PT_SHEET'
+        ? this.workflowPersistence
+          ? await this.workflowPersistence.list<EmployeeBankProfile>('EMPLOYEE_BANK')
+          : (this.storage.db.employeeBanks ??= [])
+        : [];
 
     for (const row of parsed.validRows) {
       if (mode === 'ADD_NEW_ONLY' && row.mode === 'UPDATE') {
@@ -791,9 +952,64 @@ export class EmployeesService {
             ],
           };
       try {
-        await this.persistence.saveEmployee(employee);
+        const savedEmp = await this.persistence.saveEmployee(employee);
         if (existing) updatedCount += 1;
         else importedCount += 1;
+        if (
+          parsed.detectedPeriod &&
+          hasUnitPermission(auth.user, 'SALARY_MANAGE')
+        ) {
+          try {
+            await this.upsertMonthlyPay(auth, {
+              unitId,
+              period: parsed.detectedPeriod,
+              employeeId: savedEmp.id,
+              payHeads: row.payHeads,
+              lopDays: 'lopDays' in row && typeof row.lopDays === 'number' ? row.lopDays : 0,
+              arrears: 0,
+            });
+          } catch {
+            // Keep employee import atomic even if period is already locked
+          }
+        }
+        if (parsed.detectedFormat === 'PAYROLL_PT_SHEET') {
+          const bankRow = row as typeof row & {
+            netPayableSalary?: number;
+            payableDays?: number;
+            pfDeduction?: number;
+            esicDeduction?: number;
+            bankAccountNo?: string;
+            bankName?: string;
+            ifscCode?: string;
+          };
+          const profileId = `BANK-${savedEmp.id}`;
+          const priorBank = existingBanks.find((b) => b.id === profileId);
+          const nextProfile: EmployeeBankProfile = {
+            id: profileId,
+            unitId,
+            employeeId: savedEmp.id,
+            empCode: savedEmp.empCode,
+            employeeName: savedEmp.name,
+            bankAccountNo: bankRow.bankAccountNo ?? priorBank?.bankAccountNo,
+            ifscCode: bankRow.ifscCode ?? priorBank?.ifscCode,
+            bankName: bankRow.bankName ?? priorBank?.bankName,
+            lastPeriod: parsed.detectedPeriod ?? priorBank?.lastPeriod,
+            netPayableSalary:
+              bankRow.netPayableSalary ?? priorBank?.netPayableSalary,
+            payableDays: bankRow.payableDays ?? priorBank?.payableDays,
+            pfDeduction: bankRow.pfDeduction ?? priorBank?.pfDeduction,
+            esicDeduction: bankRow.esicDeduction ?? priorBank?.esicDeduction,
+            updatedAt: new Date().toISOString(),
+          };
+          if (this.workflowPersistence) {
+            await this.workflowPersistence.upsert('EMPLOYEE_BANK', nextProfile);
+          } else {
+            const idxBank = existingBanks.findIndex((b) => b.id === profileId);
+            if (idxBank >= 0) existingBanks[idxBank] = nextProfile;
+            else existingBanks.unshift(nextProfile);
+            this.storage.save();
+          }
+        }
       } catch (error) {
         if (
           typeof error === 'object' &&
@@ -858,6 +1074,9 @@ export class EmployeesService {
           ].join('\n')
         : '';
     return {
+      detectedFormat: parsed.detectedFormat,
+      detectedPeriod: parsed.detectedPeriod,
+      totalExtractedPt: parsed.totalExtractedPt,
       totalRows: parsed.totalRows,
       importedCount,
       updatedCount,

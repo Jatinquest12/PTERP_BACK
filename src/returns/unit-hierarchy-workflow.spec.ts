@@ -401,5 +401,94 @@ describe('GIDC Unit Hierarchy & Phase 2 Consolidated PT Workflow', () => {
     await expect(hrService.getSubmissionDetail(xyzAuth, approved.id)).rejects.toThrow();
     const xyzHist = await hrService.getPtHistory(xyzAuth, { financialYear: '2026-27' });
     expect(xyzHist.rows.find((r) => r.period === '2026-09')?.submissionStatus).toBe('NOT_CALCULATED');
+
+    // Real PTax sheet format upload in HR Bulk Employee Import for XYZ (no PAN/empCode column)
+    const xyzHrSafe = await authService.createSubUser(xyzAuth, {
+      username: 'hr@xyz.com',
+      fullName: 'XYZ HR Admin',
+      email: 'hr@xyz.com',
+      mobile: '9825000011',
+      designation: 'HR Admin',
+      password: 'Password@123',
+      subRole: 'HR_ADMIN',
+      department: 'HR',
+    });
+    const xyzHrAuth = makeAuth(storage.db.users.find((u) => u.id === xyzHrSafe.id)!);
+    const xyzPayrollSheet = [
+      'XYZ INDUSTRIES',
+      '"RIL Z2 PROJECT , KUTCHH"',
+      'PROFESSIONAL TAX PAYABLE FOR THE MONTH OF JULY 2026',
+      'SR NO,Employee Name,Designation,Present,Wages For PF,OT Rs,Professinal Tax',
+      '1,Pavan Balkaran Yadav,OPERATOR,27,15000,0,200',
+      '2,Amit Darshan Yadav,HELPER,12,6667,0,0',
+      'Grand Total,,,,21667,0,200',
+    ].join('\n');
+    const xyzPreview = await employeesService.previewBulkUpload(xyzHrAuth, {
+      unitId: xyzUnit.id,
+      csvText: xyzPayrollSheet,
+    });
+    expect(xyzPreview.detectedFormat).toBe('PAYROLL_PT_SHEET');
+    expect(xyzPreview.detectedPeriod).toBe('2026-07');
+    expect(xyzPreview.totalExtractedPt).toBe(200);
+    expect(xyzPreview.newCount).toBe(2);
+
+    const xyzImport1 = await employeesService.bulkUploadCsv(xyzHrAuth, xyzUnit.id, xyzPayrollSheet);
+    expect(xyzImport1.importedCount).toBe(2);
+    expect(xyzImport1.errorCount).toBe(0);
+    const xyzPays = await employeesService.listMonthlyPays(xyzHrAuth, xyzUnit.id, '2026-07');
+    expect(xyzPays).toHaveLength(2);
+    const xyzImport2 = await employeesService.bulkUploadCsv(xyzHrAuth, xyzUnit.id, xyzPayrollSheet);
+    expect(xyzImport2.importedCount).toBe(0);
+    expect(xyzImport2.updatedCount).toBe(2);
+
+    // Separate Accounts Approval & Payouts for Net Payable Salary (with Bank Details) vs Consolidated PT
+    const xyzAccSafe = await authService.createSubUser(xyzAuth, {
+      username: 'acc@xyz.com',
+      fullName: 'XYZ Accounts Admin',
+      email: 'acc@xyz.com',
+      mobile: '9825000012',
+      designation: 'Accounts Admin',
+      password: 'Password@123',
+      subRole: 'ACCOUNTS_ADMIN',
+      department: 'ACCOUNTS',
+    });
+    const xyzAccAuth = makeAuth(storage.db.users.find((u) => u.id === xyzAccSafe.id)!);
+    const xyzDraft = await hrService.createOrSaveStatement(xyzHrAuth, { period: '2026-07', draft: false });
+    const xyzSub = await hrService.submitToAccounts(xyzHrAuth, xyzDraft.id);
+    expect(xyzSub.salaryApprovalStatus).toBe('PENDING_REVIEW');
+
+    // Separate Salary Approval & Bank Details Entry -> Pay Total Net Salary -> Salary Receipt PDF
+    await expect(
+      hrService.payNetSalaryBatch(xyzAccAuth, xyzSub.id, { paymentMode: 'NEFT_RTGS' }),
+    ).rejects.toThrow();
+    const xyzSalApproved = await hrService.reviewSalaryPayout(xyzAccAuth, xyzSub.id, { decision: 'APPROVE' });
+    expect(xyzSalApproved.salaryApprovalStatus).toBe('APPROVED');
+
+    // Bank details are optional; Accounts can add/update them optionally and then pay Net Salary
+    await hrService.updateEmployeeBankDetails(xyzAccAuth, xyzSub.id, {
+      items: xyzSub.employees.map((e, idx) => ({
+        employeeId: e.employeeId,
+        bankName: 'State Bank of India',
+        bankAccountNo: `3000111222${idx}`,
+        ifscCode: 'SBIN0001234',
+      })),
+    });
+    const xyzSalPaid = await hrService.payNetSalaryBatch(xyzAccAuth, xyzSub.id, {
+      paymentMode: 'NEFT_RTGS',
+    });
+    expect(xyzSalPaid.submission.salaryPaymentStatus).toBe('PAID');
+    expect(xyzSalPaid.submission.salaryReceiptNo).toMatch(/^SAL-GIDC-XYZ-002-/);
+    const salPdf = await hrService.generateSalaryReceiptPdf(xyzAccAuth, xyzSub.id);
+    expect(salPdf.buffer.subarray(0, 5).toString()).toBe('%PDF-');
+
+    // Consolidated PT still runs independently from Salary Payout!
+    await hrService.reviewSubmission(xyzAccAuth, xyzSub.id, { decision: 'APPROVE' });
+    const xyzPtPaid = await hrService.payConsolidatedSubmission(xyzAccAuth, xyzSub.id, {
+      paymentMode: 'GRAS_TREASURY',
+      simulateOutcome: 'SUCCESS',
+    });
+    expect(xyzPtPaid.submission.receiptNo).toMatch(/^RCP-GIDC-XYZ-002-/);
+    const ptPdf = await hrService.generateConsolidatedReceiptPdf(xyzAccAuth, xyzSub.id);
+    expect(ptPdf.buffer.subarray(0, 5).toString()).toBe('%PDF-');
   });
 });

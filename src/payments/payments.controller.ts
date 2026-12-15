@@ -18,6 +18,10 @@ import type { RequestWithAuth } from '../common/auth.guard.js';
 import type { ChallanRecord } from '../common/types.js';
 import { PaymentsService } from './payments.service.js';
 import { PtReceiptPdfService } from './pt-receipt-pdf.service.js';
+import {
+  getPtPayrollTemplateCsv,
+  getPtPayrollTemplateXlsx,
+} from './pt-statement-import.js';
 
 @Controller('payments')
 @UseGuards(SessionAuthGuard)
@@ -37,6 +41,32 @@ export class PaymentsController {
   @Get('pt-statements')
   listPtStatements(@Req() req: RequestWithAuth) {
     return this.paymentsService.listPtStatements(req.auth!);
+  }
+
+  @RequirePermission('PAYMENT_CHALLAN', ['S', 'P', 'V', 'A'])
+  @Get('pt-statements/template.csv')
+  downloadPtStatementTemplateCsv(@Res() res: Response) {
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      'attachment; filename="ptax_payroll_template.csv"',
+    );
+    res.send(getPtPayrollTemplateCsv());
+  }
+
+  @RequirePermission('PAYMENT_CHALLAN', ['S', 'P', 'V', 'A'])
+  @Get('pt-statements/template.xlsx')
+  downloadPtStatementTemplateXlsx(@Res() res: Response) {
+    const buffer = getPtPayrollTemplateXlsx();
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    res.setHeader(
+      'Content-Disposition',
+      'attachment; filename="ptax_payroll_template.xlsx"',
+    );
+    res.send(buffer);
   }
 
   @RequirePermission('PAYMENT_CHALLAN', ['S', 'P', 'A'])

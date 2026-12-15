@@ -924,7 +924,7 @@ export const workflowRecords = pgTable(
     ),
     check(
       'workflow_records_entity_type_ck',
-      sql`${table.entityType} IN ('PT_RETURN', 'PT_STATEMENT', 'HR_PT_SUBMISSION', 'CERTIFICATE', 'CHALLAN', 'PAYMENT_EXCEPTION', 'DEMAND', 'SCRUTINY_CASE', 'REFUND_CLAIM', 'APPEAL', 'DEFAULTER', 'VAULT_DOCUMENT', 'NOTIFICATION', 'TEMPLATE', 'WORKFLOW_SLA', 'HELPDESK_TICKET')`,
+      sql`${table.entityType} IN ('PT_RETURN', 'PT_STATEMENT', 'HR_PT_SUBMISSION', 'EMPLOYEE_BANK', 'CERTIFICATE', 'CHALLAN', 'PAYMENT_EXCEPTION', 'DEMAND', 'SCRUTINY_CASE', 'REFUND_CLAIM', 'APPEAL', 'DEFAULTER', 'VAULT_DOCUMENT', 'NOTIFICATION', 'TEMPLATE', 'WORKFLOW_SLA', 'HELPDESK_TICKET')`,
     ),
     check(
       'workflow_records_payload_consistency_ck',

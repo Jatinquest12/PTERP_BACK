@@ -1,4 +1,49 @@
 import { BadRequestException } from '@nestjs/common';
+import { buildMinimalXlsxRowsBuffer } from './xlsx-reader.js';
+
+export function getPtPayrollTemplateRows(
+  unitName = 'YADAV CONSTRUCTION',
+): Array<Array<string | number>> {
+  return [
+    [unitName.toUpperCase()],
+    ['RIL Z2 PROJECT , KUTCHH'],
+    ['PROFESSIONAL TAX PAYABLE FOR THE MONTH OF SEPTEMBER 2026'],
+    [
+      'Sr. No.',
+      'Name',
+      'Designation',
+      'Total Days',
+      'Leaves',
+      'Payable days',
+      'Actual Basic',
+      'Actual HRA',
+      'Actual CONV',
+      'Actual Gross',
+      'Payble Salary',
+      'PT',
+    ],
+    [1, 'Pavan Balkaran Yadav', 'OPERATOR', 30, 1, 29, 10000, 7000, 3000, 20000, 17901, 200],
+    [2, 'GAUTAMBHAI GOPALBHAI PARMAR', 'HELPER', 30, 18, 12, 6000, 0, 0, 6000, 2400, 0],
+    ['Grand Total', '', '', '', '', 41, 16000, 7000, 3000, 26000, 20301, 200],
+  ];
+}
+
+export function getPtPayrollTemplateCsv(unitName?: string): string {
+  return getPtPayrollTemplateRows(unitName)
+    .map((row) =>
+      row
+        .map((cell) => {
+          const text = String(cell);
+          return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+        })
+        .join(','),
+    )
+    .join('\n');
+}
+
+export function getPtPayrollTemplateXlsx(unitName?: string): Buffer {
+  return buildMinimalXlsxRowsBuffer(getPtPayrollTemplateRows(unitName), 'PTax Sep');
+}
 
 export interface PtStatementLine {
   serialNo: string;
@@ -15,6 +60,43 @@ export interface ParsedPtStatement {
   employeeCount: number;
   totalWages?: number;
   totalPt: number;
+}
+
+export interface HrPayrollPtRow {
+  rowNumber: number;
+  serialNo: string;
+  name: string;
+  designation?: string;
+  department?: string;
+  basicPay: number;
+  daPay: number;
+  hraPay: number;
+  bonusPay: number;
+  otherAllowancePay: number;
+  salaryTotal: number;
+  netPayableSalary: number;
+  payableDays?: number;
+  pfDeduction?: number;
+  esicDeduction?: number;
+  bankAccountNo?: string;
+  bankName?: string;
+  ifscCode?: string;
+  lopDays: number;
+  extractedPt: number;
+}
+
+export interface ParsedHrPayrollPtSheet {
+  metadata: {
+    unitName?: string;
+    projectName?: string;
+    period?: string;
+  };
+  totalRows: number;
+  rows: HrPayrollPtRow[];
+  errors: Array<{ rowNumber: number; name?: string; message: string }>;
+  totalSalary: number;
+  totalNetPayableSalary: number;
+  totalExtractedPt: number;
 }
 
 function parseCsv(text: string): string[][] {
@@ -84,14 +166,39 @@ function isPtHeader(header: string): boolean {
     'pt',
     'ptamount',
     'ptdeducted',
+    'ptpayable',
+    'ptax',
     'professionaltax',
     'professionaltaxamount',
     'professionaltaxpt',
     'professionaltaxdeducted',
+    'professinaltax',
+    'professinaltaxamount',
     'professiontax',
     'professiontaxamount',
     'proftax',
     'proftaxamount',
+  ].includes(header);
+}
+
+function isSalaryColumnHeader(header: string): boolean {
+  return [
+    'wages',
+    'grosswages',
+    'wagesforpf',
+    'wagesforesi',
+    'payblesalary',
+    'payablesalary',
+    'payablegross',
+    'actualgross',
+    'actualbasic',
+    'payblebasic',
+    'payablebasic',
+    'netsalary',
+    'netamount',
+    'totalsalary',
+    'salary',
+    'basic',
   ].includes(header);
 }
 
@@ -107,6 +214,13 @@ function parseMoney(value: string, label: string, rowNumber: number): number {
     throw new BadRequestException(`CSV row ${rowNumber}: ${label} is too large.`);
   }
   return amount;
+}
+
+function parseOptionalNonNegativeNumber(value: string): number {
+  const normalized = value.replace(/[₹,\s]/g, '');
+  if (!normalized || !/^\d+(?:\.\d+)?$/.test(normalized)) return 0;
+  const num = Number(normalized);
+  return Number.isFinite(num) && num >= 0 ? Math.round(num * 100) / 100 : 0;
 }
 
 function parsePayableDays(value: string, rowNumber: number): number {
@@ -133,6 +247,40 @@ function parseOptionalSummaryAmount(value: string): number | null {
   return Number(normalized);
 }
 
+function isTrailingSummaryRow(params: {
+  isLastRow: boolean;
+  row: string[];
+  employeeCount: number;
+  serialNoRaw: string;
+  designation: string;
+  ptRaw: string;
+  totalPtPaise: number;
+}): boolean {
+  if (!params.isLastRow || params.employeeCount === 0) return false;
+  const nonEmptyCells = params.row.map((c) => c.trim()).filter(Boolean);
+  if (nonEmptyCells.length === 0) return false;
+  const singleCellSummary =
+    nonEmptyCells.length === 1
+      ? parseOptionalSummaryAmount(nonEmptyCells[0])
+      : null;
+  if (
+    singleCellSummary !== null &&
+    Math.round(singleCellSummary * 100) === params.totalPtPaise
+  ) {
+    return true;
+  }
+  if (params.serialNoRaw || params.designation) return false;
+  const allNumeric = nonEmptyCells.every((c) =>
+    /^\d+(?:\.\d+)?$/.test(c.replace(/[₹,\s]/g, '')),
+  );
+  const ptCandidate = parseOptionalSummaryAmount(params.ptRaw);
+  return (
+    ptCandidate !== null &&
+    Math.round(ptCandidate * 100) === params.totalPtPaise &&
+    allNumeric
+  );
+}
+
 export function extractPtStatementMetadata(csvText: string): {
   unitName?: string;
   projectName?: string;
@@ -141,7 +289,10 @@ export function extractPtStatementMetadata(csvText: string): {
   const rows = parseCsv(csvText.replace(/^\uFEFF/, ''));
   const headerRowIndex = rows.findIndex((row) => {
     const headers = row.map(normalizeHeader);
-    return headers.some(isNameHeader) && headers.some(isPtHeader);
+    return (
+      headers.some(isNameHeader) &&
+      (headers.some(isPtHeader) || headers.some(isSalaryColumnHeader))
+    );
   });
   const preambleLines = rows
     .slice(0, headerRowIndex >= 0 ? headerRowIndex : Math.min(rows.length, 5))
@@ -202,9 +353,7 @@ export function parsePtStatementCsv(csvText: string): ParsedPtStatement {
 
   const headerRowIndex = rows.findIndex((row) => {
     const headers = row.map(normalizeHeader);
-    return (
-      headers.some(isNameHeader) && headers.some(isPtHeader)
-    );
+    return headers.some(isNameHeader) && headers.some(isPtHeader);
   });
   if (headerRowIndex < 0) {
     throw new BadRequestException(
@@ -218,9 +367,22 @@ export function parsePtStatementCsv(csvText: string): ParsedPtStatement {
   const columns = {
     serialNo: column(['srno', 'sno', 'serialno', 'serialnumber']),
     name: headers.findIndex(isNameHeader),
-    designation: column(['designation']),
-    payableDays: column(['payabledays', 'dayspayable']),
-    wages: column(['wages', 'grosswages']),
+    designation: column(['designation', 'role']),
+    payableDays: column(['payabledays', 'dayspayable', 'present', 'presentdays']),
+    wages: column([
+      'wages',
+      'grosswages',
+      'payblesalary',
+      'payablesalary',
+      'payablegross',
+      'actualgross',
+      'wagesforpf',
+      'wagesforesi',
+      'netsalary',
+      'netamount',
+      'totalsalary',
+      'salary',
+    ]),
     pt: headers.findIndex(isPtHeader),
   };
 
@@ -246,23 +408,16 @@ export function parsePtStatementCsv(csvText: string): ParsedPtStatement {
 
     const isTrailingRow = index === rows.length - 1;
     if (!name) {
-      const nonEmptyCells = row.map((cell) => cell.trim()).filter(Boolean);
-      const ptCandidate = parseOptionalSummaryAmount(read(columns.pt));
-      const singleCellSummary =
-        nonEmptyCells.length === 1
-          ? parseOptionalSummaryAmount(nonEmptyCells[0])
-          : null;
       if (
-        isTrailingRow &&
-        employees.length > 0 &&
-        !serialNoRaw &&
-        !designation &&
-        !read(columns.payableDays) &&
-        !read(columns.wages) &&
-        ((ptCandidate !== null &&
-          Math.round(ptCandidate * 100) === totalPtPaise) ||
-          (singleCellSummary !== null &&
-            Math.round(singleCellSummary * 100) === totalPtPaise))
+        isTrailingSummaryRow({
+          isLastRow: isTrailingRow,
+          row,
+          employeeCount: employees.length,
+          serialNoRaw,
+          designation,
+          ptRaw: read(columns.pt),
+          totalPtPaise,
+        })
       ) {
         continue;
       }
@@ -334,5 +489,258 @@ export function parsePtStatementCsv(csvText: string): ParsedPtStatement {
       ? { totalWages: moneyInRupees(totalWagesPaise) }
       : {}),
     totalPt: moneyInRupees(totalPtPaise),
+  };
+}
+
+export function looksLikeHrPayrollPtSheet(csvText: string): boolean {
+  const rows = parseCsv(csvText.replace(/^\uFEFF/, ''));
+  return rows.slice(0, 20).some((row) => {
+    const headers = row.map(normalizeHeader);
+    const hasEmpCodeOrPan =
+      headers.includes('empcode') ||
+      headers.includes('employeecode') ||
+      headers.includes('pan') ||
+      headers.includes('panno') ||
+      headers.includes('pannumber');
+    if (hasEmpCodeOrPan) return false;
+    return (
+      headers.some(isNameHeader) &&
+      (headers.some(isPtHeader) || headers.some(isSalaryColumnHeader))
+    );
+  });
+}
+
+export function parseHrPayrollPtSheet(csvText: string): ParsedHrPayrollPtSheet {
+  const rows = parseCsv(csvText.replace(/^\uFEFF/, ''));
+  const metadata = extractPtStatementMetadata(csvText);
+  const headerRowIndex = rows.findIndex((row) => {
+    const headers = row.map(normalizeHeader);
+    return (
+      headers.some(isNameHeader) &&
+      (headers.some(isPtHeader) || headers.some(isSalaryColumnHeader))
+    );
+  });
+  if (headerRowIndex < 0) {
+    throw new BadRequestException(
+      'Uploaded sheet must contain Name / Employee Name and Salary or PT columns.',
+    );
+  }
+
+  const headers = rows[headerRowIndex].map(normalizeHeader);
+  const column = (aliases: string[]) =>
+    headers.findIndex((h) => aliases.includes(h));
+
+  const idx = {
+    serialNo: column(['srno', 'sno', 'serialno', 'serialnumber']),
+    name: headers.findIndex(isNameHeader),
+    designation: column(['designation', 'role']),
+    department: column(['department', 'dept']),
+    actualBasic: column(['actualbasic', 'basic', 'basicpay', 'basicsalary']),
+    payableBasic: column(['payblebasic', 'payablebasic']),
+    actualHra: column(['actualhra', 'hra', 'hrapay']),
+    payableHra: column(['payblehra', 'payablehra']),
+    actualConv: column(['actualconv', 'conv', 'conveyance']),
+    payableConv: column(['paybleconv', 'payableconv']),
+    da: column(['da', 'dapay']),
+    bonus: column(['bonus', 'bonuspay']),
+    otRs: column(['otrs', 'overtime', 'other', 'otherallowance', 'otherallowancepay']),
+    actualGross: column(['actualgross', 'payablegross', 'grosssalary']),
+    paybleSalaryExplicit: column(['payblesalary', 'payablesalary']),
+    netAmount: column(['netamount', 'netsalary']),
+    paybleSalary: column([
+      'payblesalary',
+      'payablesalary',
+      'netsalary',
+      'netamount',
+      'totalsalary',
+      'salary',
+      'wages',
+      'grosswages',
+    ]),
+    wagesForPf: column(['wagesforpf']),
+    wagesForEsi: column(['wagesforesi']),
+    payableDays: column(['payabledays', 'dayspayable', 'present', 'presentdays']),
+    pfDeduction: column(['payblepf12', 'payablepf12', 'pf']),
+    esicDeduction: column(['paybleesic075', 'payableesic075', 'esic']),
+    bankAccountNo: column(['bankacno', 'bankaccountno', 'accountno', 'bankaccount', 'acno']),
+    bankName: column(['bankname']),
+    ifscCode: column(['ifsc', 'ifsccode']),
+    leaves: column(['leaves', 'lwp', 'lop', 'lopdays']),
+    pt: headers.findIndex(isPtHeader),
+  };
+
+  const parsedRows: HrPayrollPtRow[] = [];
+  const errors: ParsedHrPayrollPtSheet['errors'] = [];
+  let totalPtPaise = 0;
+  let totalSalaryPaise = 0;
+  let totalNetPayablePaise = 0;
+
+  for (let i = headerRowIndex + 1; i < rows.length; i += 1) {
+    const row = rows[i];
+    const read = (colIdx: number) =>
+      colIdx >= 0 ? (row[colIdx] ?? '').trim() : '';
+    const rowNumber = i + 1;
+    const serialNoRaw = read(idx.serialNo);
+    const name = read(idx.name).replace(/\s+/g, ' ');
+    const designation = read(idx.designation);
+    const department = read(idx.department);
+
+    if (
+      isTotalLabel(name) ||
+      isTotalLabel(serialNoRaw) ||
+      isTotalLabel(designation)
+    ) {
+      continue;
+    }
+
+    const isTrailingRow = i === rows.length - 1;
+    if (!name) {
+      if (
+        isTrailingSummaryRow({
+          isLastRow: isTrailingRow,
+          row,
+          employeeCount: parsedRows.length,
+          serialNoRaw,
+          designation,
+          ptRaw: read(idx.pt),
+          totalPtPaise,
+        })
+      ) {
+        continue;
+      }
+      errors.push({ rowNumber, message: 'Employee name is required.' });
+      continue;
+    }
+
+    let extractedPt = 0;
+    if (idx.pt >= 0) {
+      const ptRaw = read(idx.pt);
+      if (ptRaw !== '') {
+        try {
+          extractedPt = parseMoney(ptRaw, 'PT', rowNumber);
+        } catch (error) {
+          errors.push({
+            rowNumber,
+            name,
+            message:
+              error instanceof Error
+                ? error.message.replace(/^CSV row \d+: /, '')
+                : 'Invalid PT amount.',
+          });
+          continue;
+        }
+      }
+    }
+
+    const basicDirect =
+      idx.actualBasic >= 0
+        ? parseOptionalNonNegativeNumber(read(idx.actualBasic))
+        : idx.payableBasic >= 0
+          ? parseOptionalNonNegativeNumber(read(idx.payableBasic))
+          : 0;
+    const hraPay =
+      idx.actualHra >= 0
+        ? parseOptionalNonNegativeNumber(read(idx.actualHra))
+        : idx.payableHra >= 0
+          ? parseOptionalNonNegativeNumber(read(idx.payableHra))
+          : 0;
+    const daPay = idx.da >= 0 ? parseOptionalNonNegativeNumber(read(idx.da)) : 0;
+    const bonusPay =
+      idx.bonus >= 0 ? parseOptionalNonNegativeNumber(read(idx.bonus)) : 0;
+    const convOrOt =
+      idx.actualConv >= 0
+        ? parseOptionalNonNegativeNumber(read(idx.actualConv))
+        : idx.payableConv >= 0
+          ? parseOptionalNonNegativeNumber(read(idx.payableConv))
+          : idx.otRs >= 0
+            ? parseOptionalNonNegativeNumber(read(idx.otRs))
+            : 0;
+
+    // Fallback for sheets like PTax july'2026 where only Wages For PF / Wages For ESI / Payble Salary exists
+    const fallbackSalary =
+      parseOptionalNonNegativeNumber(read(idx.actualGross)) ||
+      parseOptionalNonNegativeNumber(read(idx.paybleSalary)) ||
+      parseOptionalNonNegativeNumber(read(idx.wagesForPf)) ||
+      parseOptionalNonNegativeNumber(read(idx.wagesForEsi));
+
+    const basicPay =
+      basicDirect > 0 || hraPay > 0 || daPay > 0 ? basicDirect : fallbackSalary;
+    const otherAllowancePay = convOrOt;
+    const salaryTotal =
+      basicPay + daPay + hraPay + bonusPay + otherAllowancePay || fallbackSalary;
+    const netPayableSalary =
+      parseOptionalNonNegativeNumber(read(idx.paybleSalaryExplicit)) ||
+      parseOptionalNonNegativeNumber(read(idx.netAmount)) ||
+      fallbackSalary ||
+      salaryTotal;
+    const payableDays =
+      idx.payableDays >= 0 && read(idx.payableDays) !== ''
+        ? parseOptionalNonNegativeNumber(read(idx.payableDays))
+        : undefined;
+    const pfDeduction =
+      idx.pfDeduction >= 0 && read(idx.pfDeduction) !== ''
+        ? parseOptionalNonNegativeNumber(read(idx.pfDeduction))
+        : undefined;
+    const esicDeduction =
+      idx.esicDeduction >= 0 && read(idx.esicDeduction) !== ''
+        ? parseOptionalNonNegativeNumber(read(idx.esicDeduction))
+        : undefined;
+    const rawBankAcct = read(idx.bankAccountNo)
+      .replace(/^'+\s*/, '')
+      .trim();
+    const bankAccountNo =
+      rawBankAcct && rawBankAcct !== '0' && rawBankAcct !== '-'
+        ? rawBankAcct
+        : undefined;
+    const rawBankName = read(idx.bankName).replace(/\s+/g, ' ').trim();
+    const bankName =
+      rawBankName && rawBankName !== '0' && rawBankName !== '-'
+        ? rawBankName
+        : undefined;
+    const rawIfsc = read(idx.ifscCode).trim().toUpperCase();
+    const ifscCode = rawIfsc && rawIfsc !== '0' ? rawIfsc : undefined;
+    const lopDays =
+      idx.leaves >= 0 ? parseOptionalNonNegativeNumber(read(idx.leaves)) : 0;
+
+    totalPtPaise += Math.round(extractedPt * 100);
+    totalSalaryPaise += Math.round(salaryTotal * 100);
+    totalNetPayablePaise += Math.round(netPayableSalary * 100);
+
+    parsedRows.push({
+      rowNumber,
+      serialNo: serialNoRaw || String(parsedRows.length + 1),
+      name,
+      ...(designation ? { designation } : {}),
+      ...(department ? { department } : {}),
+      basicPay,
+      daPay,
+      hraPay,
+      bonusPay,
+      otherAllowancePay,
+      salaryTotal,
+      netPayableSalary,
+      ...(payableDays !== undefined ? { payableDays } : {}),
+      ...(pfDeduction !== undefined ? { pfDeduction } : {}),
+      ...(esicDeduction !== undefined ? { esicDeduction } : {}),
+      ...(bankAccountNo ? { bankAccountNo } : {}),
+      ...(bankName ? { bankName } : {}),
+      ...(ifscCode ? { ifscCode } : {}),
+      lopDays,
+      extractedPt,
+    });
+  }
+
+  if (parsedRows.length === 0 && errors.length === 0) {
+    throw new BadRequestException('Uploaded sheet contains no valid employee rows.');
+  }
+
+  return {
+    metadata,
+    totalRows: parsedRows.length + errors.length,
+    rows: parsedRows,
+    errors,
+    totalSalary: moneyInRupees(totalSalaryPaise),
+    totalNetPayableSalary: moneyInRupees(totalNetPayablePaise),
+    totalExtractedPt: moneyInRupees(totalPtPaise),
   };
 }

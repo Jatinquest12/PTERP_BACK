@@ -27,6 +27,7 @@ export class StorageService {
         const raw = readFileSync(this.dbFilePath, 'utf-8');
         this.state = JSON.parse(raw) as DatabaseState;
         this.state.hrPtSubmissions ??= [];
+        this.state.employeeBanks ??= [];
         this.state.ptStatements ??= [];
         this.state.ptStatementLines ??= [];
         this.state.ptEmployeePayments ??= [];
@@ -91,6 +92,7 @@ function createEmptyDatabaseState(): DatabaseState {
     monthlyPays: [],
     returns: [],
     hrPtSubmissions: [],
+    employeeBanks: [],
     ptStatements: [],
     ptStatementLines: [],
     ptEmployeePayments: [],

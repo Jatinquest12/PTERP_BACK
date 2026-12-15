@@ -245,7 +245,14 @@ export function buildMinimalXlsxBuffer(
   headers: string[],
   rows: Array<Array<string | number>>,
 ): Buffer {
-  const allRows: Array<Array<string | number>> = [headers, ...rows];
+  return buildMinimalXlsxRowsBuffer([headers, ...rows], 'Employees');
+}
+
+export function buildMinimalXlsxRowsBuffer(
+  allRows: Array<Array<string | number>>,
+  sheetName = 'PTax',
+): Buffer {
+  const safeSheetName = escapeXml(sheetName.slice(0, 31) || 'Sheet1');
   const sheetRowsXml = allRows
     .map((cells, rIdx) => {
       const rNum = rIdx + 1;
@@ -289,7 +296,7 @@ export function buildMinimalXlsxBuffer(
       content: Buffer.from(
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
           '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
-          '<sheets><sheet name="Employees" sheetId="1" r:id="rId1"/></sheets>' +
+          `<sheets><sheet name="${safeSheetName}" sheetId="1" r:id="rId1"/></sheets>` +
           '</workbook>',
       ),
     },

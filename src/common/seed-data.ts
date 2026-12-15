@@ -1274,6 +1274,7 @@ export function createInitialSeedState(): DatabaseState {
       },
     ],
     hrPtSubmissions: [],
+    employeeBanks: [],
     ptStatements: [],
     ptStatementLines: [],
     ptEmployeePayments: [],

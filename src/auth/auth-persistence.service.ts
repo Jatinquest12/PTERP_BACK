@@ -920,7 +920,7 @@ export class AuthPersistenceService {
         authorisedSignatoryEmail: unit.authorisedSignatoryEmail.trim().toLowerCase(),
         verifiedFirstLogin: unit.verifiedFirstLogin,
         status: unit.status,
-        registrationMode: 'PRODUCTION',
+        registrationMode: 'GIDC',
         updatedAt: now,
       });
     });

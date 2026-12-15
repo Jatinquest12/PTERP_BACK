@@ -4,6 +4,7 @@ import {
   Delete,
   Get,
   Param,
+  Patch,
   Post,
   Query,
   Req,
@@ -195,6 +196,60 @@ export class HrSubmissionsController {
   ) {
     const { filename, buffer } =
       await this.service.generateConsolidatedReceiptPdf(req.auth!, id);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(buffer);
+  }
+
+  @Patch(':id/employee-bank')
+  updateEmployeeBankDetails(
+    @Req() req: RequestWithAuth,
+    @Param('id') id: string,
+    @Body()
+    body: {
+      items: Array<{
+        employeeId: string;
+        bankAccountNo?: string;
+        ifscCode?: string;
+        bankName?: string;
+        netPayableSalary?: number;
+      }>;
+    },
+  ) {
+    return this.service.updateEmployeeBankDetails(req.auth!, id, body);
+  }
+
+  @Post(':id/salary-review')
+  reviewSalaryPayout(
+    @Req() req: RequestWithAuth,
+    @Param('id') id: string,
+    @Body() body: { decision: 'APPROVE' | 'REJECT'; reason?: string },
+  ) {
+    return this.service.reviewSalaryPayout(req.auth!, id, body);
+  }
+
+  @Post(':id/salary-pay')
+  payNetSalaryBatch(
+    @Req() req: RequestWithAuth,
+    @Param('id') id: string,
+    @Body()
+    body: {
+      paymentMode: 'NEFT_RTGS' | 'IMPS' | 'BANK_TRANSFER' | 'UPI';
+    },
+  ) {
+    return this.service.payNetSalaryBatch(req.auth!, id, body);
+  }
+
+  @Get(':id/salary-receipt.pdf')
+  async getSalaryReceiptPdf(
+    @Req() req: RequestWithAuth,
+    @Param('id') id: string,
+    @Res() res: Response,
+  ) {
+    const { filename, buffer } = await this.service.generateSalaryReceiptPdf(
+      req.auth!,
+      id,
+    );
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     res.send(buffer);

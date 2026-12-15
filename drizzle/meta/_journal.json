@@ -134,6 +134,13 @@
       "when": 1797246544091,
       "tag": "0018_phase2_enhancements",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1797318236592,
+      "tag": "0019_employee_bank_entity_type",
+      "breakpoints": true
     }
   ]
 }

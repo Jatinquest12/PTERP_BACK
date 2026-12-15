@@ -478,6 +478,23 @@ export type HrPtSubmissionStatus =
   | 'PAYMENT_FAILED'
   | 'REVISED';
 
+export interface EmployeeBankProfile {
+  id: string;
+  unitId: string;
+  employeeId: string;
+  empCode: string;
+  employeeName: string;
+  bankAccountNo?: string;
+  ifscCode?: string;
+  bankName?: string;
+  lastPeriod?: string;
+  netPayableSalary?: number;
+  payableDays?: number;
+  pfDeduction?: number;
+  esicDeduction?: number;
+  updatedAt: string;
+}
+
 export interface HrPtSubmissionEmployeeItem {
   employeeId: string;
   empCode: string;
@@ -487,8 +504,15 @@ export interface HrPtSubmissionEmployeeItem {
   payHeadsSnapshot?: EmployeeRecord['payHeads'];
   arrears?: number;
   lopDays?: number;
+  payableDays?: number;
   grossMonthlyPay: number;
   ptLiablePay: number;
+  netPayableSalary?: number;
+  pfDeduction?: number;
+  esicDeduction?: number;
+  bankAccountNo?: string;
+  ifscCode?: string;
+  bankName?: string;
   computedPt: number;
   exemptionCode: string;
   trace: string[];
@@ -508,12 +532,25 @@ export interface HrPtSubmissionRecord {
   applicableEmployees: number;
   exemptedEmployees: number;
   totalSalary: number;
+  totalNetPayableSalary?: number;
   totalPtLiability: number;
   lateFee: number;
   interest: number;
   creditAdjusted: number;
   finalPayableAmount: number;
   status: HrPtSubmissionStatus;
+  salaryApprovalStatus?: 'NOT_SUBMITTED' | 'PENDING_REVIEW' | 'APPROVED' | 'REJECTED' | 'PAID';
+  salaryApprovedByUserId?: string;
+  salaryApprovedByName?: string;
+  salaryApprovedAt?: string;
+  salaryRejectionReason?: string;
+  salaryPaymentStatus?: 'UNPAID' | 'PAID' | 'FAILED';
+  salaryPaymentMode?: 'NEFT_RTGS' | 'IMPS' | 'BANK_TRANSFER' | 'UPI';
+  salaryPaymentTransactionId?: string;
+  salaryReceiptNo?: string;
+  salaryPaidAt?: string;
+  salaryPaidByUserId?: string;
+  salaryPaidByName?: string;
   revisionNumber: number;
   revisionReason?: string;
   previousSubmissionId?: string;
@@ -876,6 +913,7 @@ export interface DatabaseState {
   certificates: CertificateRecord[];
   employees: EmployeeRecord[];
   monthlyPays: EmployeeMonthlyPay[];
+  employeeBanks?: EmployeeBankProfile[];
   returns: PtReturnRecord[];
   hrPtSubmissions: HrPtSubmissionRecord[];
   ptStatements: PtStatementRecord[];

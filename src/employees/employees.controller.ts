@@ -3,6 +3,10 @@ import type { Response } from 'express';
 import { RequirePermission, SessionAuthGuard } from '../common/auth.guard.js';
 import type { RequestWithAuth } from '../common/auth.guard.js';
 import type { EmployeeRecord } from '../common/types.js';
+import {
+  getPtPayrollTemplateCsv,
+  getPtPayrollTemplateXlsx,
+} from '../payments/pt-statement-import.js';
 import { EmployeesService } from './employees.service.js';
 
 @Controller('employees')
@@ -88,6 +92,30 @@ export class EmployeesController {
     res.setHeader(
       'Content-Disposition',
       'attachment; filename="employee_master_template.xlsx"',
+    );
+    res.send(buffer);
+  }
+
+  @RequirePermission('EMPLOYEE_MASTER', ['S', 'P', 'V'])
+  @Get('ptax-template')
+  getPtPayrollTemplate() {
+    return {
+      filename: 'ptax_payroll_template.csv',
+      csvText: getPtPayrollTemplateCsv(),
+    };
+  }
+
+  @RequirePermission('EMPLOYEE_MASTER', ['S', 'P', 'V'])
+  @Get('ptax-template.xlsx')
+  getPtPayrollTemplateXlsx(@Res() res: Response) {
+    const buffer = getPtPayrollTemplateXlsx();
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    res.setHeader(
+      'Content-Disposition',
+      'attachment; filename="ptax_payroll_template.xlsx"',
     );
     res.send(buffer);
   }

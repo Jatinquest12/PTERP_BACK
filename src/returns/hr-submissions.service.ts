@@ -14,6 +14,7 @@ import { hasUnitPermission } from '../common/rbac.js';
 import { StorageService } from '../common/storage.service.js';
 import type {
   ChallanRecord,
+  EmployeeBankProfile,
   EmployeeRecord,
   HrPtSubmissionEmployeeItem,
   HrPtSubmissionRecord,
@@ -325,34 +326,45 @@ export class HrSubmissionsService {
     body: { period: string; financialYear?: string },
   ) {
     const unitId = this.assertUnitActor(auth, ['PT_CALCULATE']);
-    const [unit, unitEmployees, monthlyPays, unitCalc] = await Promise.all([
-      this.getUnitMaster(unitId),
-      this.empPersistence
-        ? this.empPersistence.listEmployees([unitId])
-        : Promise.resolve(
-            this.storage.db.employees.filter((e) => e.unitId === unitId),
-          ),
-      this.empPersistence
-        ? this.empPersistence.getMonthlyPays(unitId, body.period)
-        : Promise.resolve(
-            this.storage.db.monthlyPays.filter(
-              (m) => m.unitId === unitId && m.period === body.period,
+    const [unit, unitEmployees, monthlyPays, unitCalc, bankProfiles] =
+      await Promise.all([
+        this.getUnitMaster(unitId),
+        this.empPersistence
+          ? this.empPersistence.listEmployees([unitId])
+          : Promise.resolve(
+              this.storage.db.employees.filter((e) => e.unitId === unitId),
             ),
-          ),
-      this.engine.calculateForAuthorizedUser(auth, {
-        unitId,
-        period: body.period,
-      }),
-    ]);
+        this.empPersistence
+          ? this.empPersistence.getMonthlyPays(unitId, body.period)
+          : Promise.resolve(
+              this.storage.db.monthlyPays.filter(
+                (m) => m.unitId === unitId && m.period === body.period,
+              ),
+            ),
+        this.engine.calculateForAuthorizedUser(auth, {
+          unitId,
+          period: body.period,
+        }),
+        this.listWorkflow<EmployeeBankProfile>(
+          'EMPLOYEE_BANK',
+          (this.storage.db.employeeBanks ??= []),
+        ),
+      ]);
 
     const empMap = new Map<string, EmployeeRecord>(
       unitEmployees.map((e) => [e.id, e]),
     );
     const mpMap = new Map(monthlyPays.map((m) => [m.employeeId, m]));
+    const bankMap = new Map(
+      bankProfiles
+        .filter((b) => b.unitId === unitId)
+        .map((b) => [b.employeeId, b]),
+    );
     const employees: HrPtSubmissionEmployeeItem[] = unitCalc.employees.map(
       (res) => {
         const emp = res.employeeId ? empMap.get(res.employeeId) : undefined;
         const mp = res.employeeId ? mpMap.get(res.employeeId) : undefined;
+        const bank = res.employeeId ? bankMap.get(res.employeeId) : undefined;
         const payHeadsSnapshot =
           mp && mp.basicPay !== undefined
             ? {
@@ -363,6 +375,8 @@ export class HrSubmissionsService {
                 otherAllowance: mp.otherAllowancePay ?? 0,
               }
             : emp?.payHeads;
+        const netPayableSalary =
+          bank?.netPayableSalary ?? Math.max(0, res.ptLiablePay - res.computedPt);
         return {
           employeeId: res.employeeId ?? emp?.id ?? res.empCode ?? res.name,
           empCode: res.empCode ?? emp?.empCode ?? '-',
@@ -371,8 +385,15 @@ export class HrSubmissionsService {
           department: emp?.department,
           ...(payHeadsSnapshot ? { payHeadsSnapshot } : {}),
           ...(mp ? { arrears: mp.arrears, lopDays: mp.lopDays } : {}),
+          ...(bank?.payableDays !== undefined ? { payableDays: bank.payableDays } : {}),
           grossMonthlyPay: res.grossMonthlyPay,
           ptLiablePay: res.ptLiablePay,
+          netPayableSalary,
+          ...(bank?.pfDeduction !== undefined ? { pfDeduction: bank.pfDeduction } : {}),
+          ...(bank?.esicDeduction !== undefined ? { esicDeduction: bank.esicDeduction } : {}),
+          ...(bank?.bankAccountNo ? { bankAccountNo: bank.bankAccountNo } : {}),
+          ...(bank?.ifscCode ? { ifscCode: bank.ifscCode } : {}),
+          ...(bank?.bankName ? { bankName: bank.bankName } : {}),
           computedPt: res.computedPt,
           exemptionCode: mp?.exemptionCode ?? emp?.exemptionCategory ?? 'NONE',
           trace: res.trace,
@@ -383,6 +404,10 @@ export class HrSubmissionsService {
     const estateName = await this.getEstateName(unit.estateId);
     const totalSalary = employees.reduce(
       (sum, item) => sum + item.ptLiablePay,
+      0,
+    );
+    const totalNetPayableSalary = employees.reduce(
+      (sum, item) => sum + (item.netPayableSalary ?? Math.max(0, item.ptLiablePay - item.computedPt)),
       0,
     );
     const applicableEmployees = employees.filter(
@@ -403,6 +428,7 @@ export class HrSubmissionsService {
       applicableEmployees,
       exemptedEmployees,
       totalSalary,
+      totalNetPayableSalary,
       totalPtLiability: unitCalc.grossPtTax,
       lateFee: unitCalc.lateFee,
       interest: unitCalc.interest,
@@ -441,6 +467,7 @@ export class HrSubmissionsService {
           applicableEmployees: calc.applicableEmployees,
           exemptedEmployees: calc.exemptedEmployees,
           totalSalary: calc.totalSalary,
+          totalNetPayableSalary: calc.totalNetPayableSalary,
           totalPtLiability: calc.totalPtLiability,
           lateFee: calc.lateFee,
           interest: calc.interest,
@@ -495,12 +522,15 @@ export class HrSubmissionsService {
       applicableEmployees: calc.applicableEmployees,
       exemptedEmployees: calc.exemptedEmployees,
       totalSalary: calc.totalSalary,
+      totalNetPayableSalary: calc.totalNetPayableSalary,
       totalPtLiability: calc.totalPtLiability,
       lateFee: calc.lateFee,
       interest: calc.interest,
       creditAdjusted: calc.creditAdjusted,
       finalPayableAmount: calc.finalPayableAmount,
       status: targetStatus,
+      salaryApprovalStatus: 'NOT_SUBMITTED',
+      salaryPaymentStatus: 'UNPAID',
       revisionNumber,
       employees: calc.employees,
       preparedByUserId: auth.user.id,
@@ -592,6 +622,8 @@ export class HrSubmissionsService {
     const requiresUnitAdmin = Boolean(unit.requireUnitAdminApproval);
     const now = new Date().toISOString();
     record.status = requiresUnitAdmin ? 'PENDING_UNIT_ADMIN' : 'SUBMITTED';
+    record.salaryApprovalStatus = 'PENDING_REVIEW';
+    record.salaryPaymentStatus = record.salaryPaymentStatus ?? 'UNPAID';
     record.submittedByUserId = auth.user.id;
     record.submittedByName = auth.user.fullName;
     record.submittedAt = now;
@@ -765,12 +797,15 @@ export class HrSubmissionsService {
       applicableEmployees: calc.applicableEmployees,
       exemptedEmployees: calc.exemptedEmployees,
       totalSalary: calc.totalSalary,
+      totalNetPayableSalary: calc.totalNetPayableSalary,
       totalPtLiability: calc.totalPtLiability,
       lateFee: calc.lateFee,
       interest: calc.interest,
       creditAdjusted: calc.creditAdjusted,
       finalPayableAmount: calc.finalPayableAmount,
       status: 'CALCULATED',
+      salaryApprovalStatus: 'NOT_SUBMITTED',
+      salaryPaymentStatus: 'UNPAID',
       revisionNumber: nextRevision,
       revisionReason: reasonText,
       previousSubmissionId: existing.id,
@@ -1510,6 +1545,340 @@ export class HrSubmissionsService {
     );
     return {
       filename: `${receipt.receiptNumber}_receipt.pdf`,
+      buffer,
+    };
+  }
+
+  async updateEmployeeBankDetails(
+    auth: AuthenticatedContext,
+    id: string,
+    body: {
+      items: Array<{
+        employeeId: string;
+        bankAccountNo?: string;
+        ifscCode?: string;
+        bankName?: string;
+        netPayableSalary?: number;
+      }>;
+    },
+  ): Promise<HrPtSubmissionRecord> {
+    const unitId = this.assertUnitActor(auth, [
+      'ACCOUNTS_STATEMENT_REVIEW',
+      'ACCOUNTS_PAYMENT_INITIATE',
+    ]);
+    const record = await this.findSubmission(id);
+    if (!record || record.unitId !== unitId) {
+      throw new NotFoundException('Submission not found in your unit');
+    }
+    if (record.salaryPaymentStatus === 'PAID') {
+      throw new BadRequestException(
+        'Cannot modify bank account or net salary after salary payout is completed.',
+      );
+    }
+    const itemsMap = new Map((body.items ?? []).map((i) => [i.employeeId, i]));
+    const now = new Date().toISOString();
+
+    for (const empItem of record.employees) {
+      const update = itemsMap.get(empItem.employeeId);
+      if (!update) continue;
+      const acct = update.bankAccountNo?.trim();
+      const ifsc = update.ifscCode?.trim().toUpperCase();
+      const bank = update.bankName?.trim();
+      if (acct && !/^[A-Z0-9]{5,24}$/i.test(acct)) {
+        throw new BadRequestException(
+          `Invalid bank account number for ${empItem.name}.`,
+        );
+      }
+      if (ifsc && !/^[A-Z]{4}0[A-Z0-9]{6}$/i.test(ifsc)) {
+        throw new BadRequestException(
+          `Invalid 11-character IFSC code for ${empItem.name} (e.g. SBIN0001234).`,
+        );
+      }
+      if (update.netPayableSalary !== undefined) {
+        if (!Number.isFinite(update.netPayableSalary) || update.netPayableSalary < 0) {
+          throw new BadRequestException(
+            `Invalid net payable salary for ${empItem.name}.`,
+          );
+        }
+        empItem.netPayableSalary = Math.round(update.netPayableSalary);
+      }
+      if (acct !== undefined) empItem.bankAccountNo = acct || undefined;
+      if (ifsc !== undefined) empItem.ifscCode = ifsc || undefined;
+      if (bank !== undefined) empItem.bankName = bank || undefined;
+
+      const profileId = `BANK-${empItem.employeeId}`;
+      const existingBanks = this.workflowPersistence
+        ? await this.workflowPersistence.list<EmployeeBankProfile>('EMPLOYEE_BANK')
+        : (this.storage.db.employeeBanks ??= []);
+      const prior = existingBanks.find((b) => b.id === profileId);
+      const nextBank: EmployeeBankProfile = {
+        id: profileId,
+        unitId,
+        employeeId: empItem.employeeId,
+        empCode: empItem.empCode,
+        employeeName: empItem.name,
+        bankAccountNo: empItem.bankAccountNo ?? prior?.bankAccountNo,
+        ifscCode: empItem.ifscCode ?? prior?.ifscCode,
+        bankName: empItem.bankName ?? prior?.bankName,
+        lastPeriod: record.period,
+        netPayableSalary: empItem.netPayableSalary ?? prior?.netPayableSalary,
+        updatedAt: now,
+      };
+      if (this.workflowPersistence) {
+        await this.workflowPersistence.upsert('EMPLOYEE_BANK', nextBank);
+      } else {
+        const idx = existingBanks.findIndex((b) => b.id === profileId);
+        if (idx >= 0) existingBanks[idx] = nextBank;
+        else existingBanks.unshift(nextBank);
+        this.storage.save();
+      }
+    }
+
+    record.totalNetPayableSalary = record.employees.reduce(
+      (sum, e) =>
+        sum + (e.netPayableSalary ?? Math.max(0, e.ptLiablePay - e.computedPt)),
+      0,
+    );
+    record.updatedAt = now;
+    record.history.unshift({
+      at: now,
+      actorId: auth.user.id,
+      actorName: auth.user.fullName,
+      action: 'SALARY_BANK_DETAILS_UPDATED',
+      note: `Accounts updated employee bank account/salary payout details for ${record.submissionNo}`,
+    });
+    await this.saveSubmission(record, false);
+    return record;
+  }
+
+  async reviewSalaryPayout(
+    auth: AuthenticatedContext,
+    id: string,
+    body: { decision: 'APPROVE' | 'REJECT'; reason?: string },
+  ): Promise<HrPtSubmissionRecord> {
+    const unitId = this.assertUnitActor(auth, ['ACCOUNTS_STATEMENT_REVIEW']);
+    const record = await this.findSubmission(id);
+    if (!record || record.unitId !== unitId) {
+      throw new NotFoundException('Submission not found in your unit');
+    }
+    if (['DRAFT', 'CALCULATED', 'REVISED'].includes(record.status)) {
+      throw new BadRequestException(
+        'HR must submit the statement to Accounts before salary payout can be reviewed.',
+      );
+    }
+    if (record.salaryPaymentStatus === 'PAID') {
+      throw new BadRequestException('Net payable salary has already been paid.');
+    }
+
+    const now = new Date().toISOString();
+    if (body.decision === 'REJECT') {
+      const reason = body.reason?.trim() ?? '';
+      if (reason.length < 3) {
+        throw new BadRequestException(
+          'Provide a clear rejection reason for the salary payout.',
+        );
+      }
+      record.salaryApprovalStatus = 'REJECTED';
+      record.salaryRejectionReason = reason;
+      record.updatedAt = now;
+      record.history.unshift({
+        at: now,
+        actorId: auth.user.id,
+        actorName: auth.user.fullName,
+        action: 'SALARY_PAYOUT_REJECTED',
+        note: `Accounts rejected salary payout: ${reason}`,
+      });
+      await this.saveSubmission(record, false);
+      await this.notifyUnit(
+        unitId,
+        `Salary Payout Rejected (${record.submissionNo})`,
+        `Accounts rejected Net Payable Salary for ${formatAssessmentMonth(record.period)}. Reason: ${reason}`,
+        record.id,
+      );
+      return record;
+    }
+
+    record.salaryApprovalStatus = 'APPROVED';
+    record.salaryRejectionReason = undefined;
+    record.salaryApprovedByUserId = auth.user.id;
+    record.salaryApprovedByName = auth.user.fullName;
+    record.salaryApprovedAt = now;
+    record.updatedAt = now;
+    record.totalNetPayableSalary = record.employees.reduce(
+      (sum, e) =>
+        sum + (e.netPayableSalary ?? Math.max(0, e.ptLiablePay - e.computedPt)),
+      0,
+    );
+    record.history.unshift({
+      at: now,
+      actorId: auth.user.id,
+      actorName: auth.user.fullName,
+      action: 'SALARY_PAYOUT_APPROVED',
+      note: `Accounts approved Net Payable Salary payout of ${formatInr(record.totalNetPayableSalary)}`,
+    });
+    await this.saveSubmission(record, false);
+    await this.notifyUnit(
+      unitId,
+      `Salary Payout Approved (${record.submissionNo})`,
+      `Accounts approved Net Payable Salary of ${formatInr(record.totalNetPayableSalary)} for ${formatAssessmentMonth(record.period)}.`,
+      record.id,
+    );
+    return record;
+  }
+
+  async payNetSalaryBatch(
+    auth: AuthenticatedContext,
+    id: string,
+    body: {
+      paymentMode: 'NEFT_RTGS' | 'IMPS' | 'BANK_TRANSFER' | 'UPI';
+    },
+  ) {
+    const unitId = this.assertUnitActor(auth, ['ACCOUNTS_PAYMENT_INITIATE']);
+    const record = await this.findSubmission(id);
+    if (!record || record.unitId !== unitId) {
+      throw new NotFoundException('Submission not found in your unit');
+    }
+    if (record.salaryPaymentStatus === 'PAID' && record.salaryReceiptNo) {
+      return { submission: record, status: 'PAID' };
+    }
+    if (record.salaryApprovalStatus !== 'APPROVED') {
+      throw new BadRequestException(
+        'Approve the Net Payable Salary request first before initiating bank payout.',
+      );
+    }
+
+    const totalNet = record.employees.reduce(
+      (sum, e) =>
+        sum + (e.netPayableSalary ?? Math.max(0, e.ptLiablePay - e.computedPt)),
+      0,
+    );
+    const existingAll = await this.listWorkflow<HrPtSubmissionRecord>(
+      'HR_PT_SUBMISSION',
+      this.storage.db.hrPtSubmissions,
+    );
+    const paidCount = existingAll.filter(
+      (s) => s.unitId === unitId && s.salaryReceiptNo,
+    ).length;
+    const now = new Date().toISOString();
+    const salaryReceiptNo = `SAL-${record.gidcUnitId}-${String(paidCount + 1).padStart(5, '0')}`;
+    const txnId = `SALTXN-${Date.now().toString(36).toUpperCase()}-${randomUUID().slice(0, 6).toUpperCase()}`;
+
+    record.totalNetPayableSalary = totalNet;
+    record.salaryApprovalStatus = 'PAID';
+    record.salaryPaymentStatus = 'PAID';
+    record.salaryPaymentMode = body.paymentMode ?? 'NEFT_RTGS';
+    record.salaryPaymentTransactionId = txnId;
+    record.salaryReceiptNo = salaryReceiptNo;
+    record.salaryPaidAt = now;
+    record.salaryPaidByUserId = auth.user.id;
+    record.salaryPaidByName = auth.user.fullName;
+    record.updatedAt = now;
+    record.history.unshift({
+      at: now,
+      actorId: auth.user.id,
+      actorName: auth.user.fullName,
+      action: 'SALARY_PAYOUT_COMPLETED',
+      note: `Net Payable Salary ${formatInr(totalNet)} disbursed via ${record.salaryPaymentMode}. Txn: ${txnId}, Receipt: ${salaryReceiptNo}`,
+    });
+
+    await this.saveSubmission(record, false);
+    await this.notifyUnit(
+      unitId,
+      `Net Salary Paid (${salaryReceiptNo})`,
+      `Accounts disbursed Net Payable Salary of ${formatInr(totalNet)} for ${formatAssessmentMonth(record.period)} via ${record.salaryPaymentMode}.`,
+      record.id,
+    );
+    await this.audit.log({
+      actorId: auth.user.id,
+      actorName: auth.user.fullName,
+      actorRole: auth.user.role,
+      action: 'NET_SALARY_BATCH_PAID',
+      entityType: 'HrPtSubmission',
+      entityId: record.id,
+      summary: `Net Payable Salary payout ${formatInr(totalNet)} for ${record.submissionNo}, Receipt ${salaryReceiptNo}`,
+    });
+    return { submission: record, status: 'PAID' };
+  }
+
+  async generateSalaryReceiptPdf(
+    auth: AuthenticatedContext,
+    id: string,
+  ): Promise<{ filename: string; buffer: Buffer }> {
+    const unitId = this.assertUnitActor(auth, [
+      'ACCOUNTS_RECEIPT_DOWNLOAD',
+      'PT_PAYMENT_VIEW',
+      'UNIT_REPORTS_VIEW',
+    ]);
+    const record = await this.findSubmission(id);
+    if (!record || record.unitId !== unitId) {
+      throw new NotFoundException('Salary receipt not found in your unit');
+    }
+    if (record.salaryPaymentStatus !== 'PAID' || !record.salaryReceiptNo) {
+      throw new BadRequestException(
+        'Salary disbursement receipt is available only after Net Payable Salary is paid.',
+      );
+    }
+
+    const totalNet =
+      record.totalNetPayableSalary ??
+      record.employees.reduce(
+        (sum, e) =>
+          sum + (e.netPayableSalary ?? Math.max(0, e.ptLiablePay - e.computedPt)),
+        0,
+      );
+    const buffer = await renderPdfBuffer((doc) => {
+      doc
+        .font('Helvetica-Bold')
+        .fontSize(14)
+        .text('NET PAYABLE SALARY DISBURSEMENT RECEIPT', { align: 'center' });
+      doc
+        .font('Helvetica')
+        .fontSize(9.5)
+        .text(`${record.unitName} (${record.gidcUnitId}) · ${record.estateName}`, {
+          align: 'center',
+        });
+      doc.moveDown(0.8);
+      doc.fontSize(9);
+      doc.text(`Receipt No: ${record.salaryReceiptNo}    |    Transaction ID: ${record.salaryPaymentTransactionId}`);
+      doc.text(`Period: ${formatAssessmentMonth(record.period)} (${record.period})    |    Payment Mode: ${record.salaryPaymentMode}`);
+      doc.text(`Paid Date: ${(record.salaryPaidAt ?? '').slice(0, 10)}    |    Disbursed By: ${record.salaryPaidByName ?? '-'}`);
+      doc.moveDown(0.6);
+
+      doc.font('Helvetica-Bold').fontSize(8.5);
+      doc.text('Sr  Code      Employee Name                  Bank / IFSC                 Account No          Net Salary');
+      doc.moveTo(40, doc.y + 2).lineTo(555, doc.y + 2).stroke();
+      doc.moveDown(0.4);
+      doc.font('Helvetica').fontSize(8);
+
+      record.employees.forEach((emp, idx) => {
+        if (doc.y > 740) doc.addPage();
+        const net = emp.netPayableSalary ?? Math.max(0, emp.ptLiablePay - emp.computedPt);
+        const y = doc.y;
+        doc.text(String(idx + 1), 40, y, { width: 22 });
+        doc.text(emp.empCode, 64, y, { width: 52 });
+        doc.text(emp.name, 118, y, { width: 135, ellipsis: true });
+        doc.text(
+          `${emp.bankName ?? '-'}${emp.ifscCode ? ` (${emp.ifscCode})` : ''}`,
+          256,
+          y,
+          { width: 130, ellipsis: true },
+        );
+        doc.text(emp.bankAccountNo ?? '-', 390, y, { width: 95, ellipsis: true });
+        doc.text(`INR ${net}`, 488, y, { width: 67, align: 'right' });
+        doc.moveDown(0.5);
+      });
+
+      doc.moveDown(0.4);
+      doc.moveTo(40, doc.y).lineTo(555, doc.y).stroke();
+      doc.moveDown(0.4);
+      doc.font('Helvetica-Bold').fontSize(10);
+      doc.text(`TOTAL NET PAYABLE SALARY DISBURSED: INR ${totalNet} (${record.employees.length} employees)`, {
+        align: 'right',
+      });
+    });
+
+    return {
+      filename: `${record.salaryReceiptNo}_salary_receipt.pdf`,
       buffer,
     };
   }

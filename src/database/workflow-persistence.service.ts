@@ -13,6 +13,7 @@ export type WorkflowEntityType =
   | 'PT_RETURN'
   | 'PT_STATEMENT'
   | 'HR_PT_SUBMISSION'
+  | 'EMPLOYEE_BANK'
   | 'CERTIFICATE'
   | 'CHALLAN'
   | 'PAYMENT_EXCEPTION'
@@ -156,6 +157,36 @@ export class WorkflowPersistenceService {
     if (!updated) {
       throw new NotFoundException(`${entityType} record not found.`);
     }
+    return record;
+  }
+
+  async upsert<T extends WorkflowRecord>(
+    entityType: WorkflowEntityType,
+    record: T,
+  ): Promise<T> {
+    const payload = protectPayload(record);
+    const now = new Date();
+    await this.database
+      .insert(workflowRecords)
+      .values({
+        entityType,
+        recordId: record.id,
+        unitId: record.unitId ?? null,
+        jurisdictionId: record.jurisdictionId ?? null,
+        status: record.status ?? null,
+        payload,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: [workflowRecords.entityType, workflowRecords.recordId],
+        set: {
+          unitId: record.unitId ?? null,
+          jurisdictionId: record.jurisdictionId ?? null,
+          status: record.status ?? null,
+          payload,
+          updatedAt: now,
+        },
+      });
     return record;
   }
 

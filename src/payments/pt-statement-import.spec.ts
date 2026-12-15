@@ -4,6 +4,9 @@ import { deflateRawSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import {
   extractPtStatementMetadata,
+  getPtPayrollTemplateCsv,
+  getPtPayrollTemplateXlsx,
+  parseHrPayrollPtSheet,
   parsePtStatementCsv,
 } from './pt-statement-import.js';
 import { convertXlsxBufferToCsvText } from './xlsx-reader.js';
@@ -182,5 +185,85 @@ describe('parsePtStatementCsv', () => {
       { name: 'Pavan Yadav', pt: 200 },
       { name: 'Amit Yadav', pt: 0 },
     ]);
+  });
+
+  it('extracts both real PTax Sep and PTax july2026 payroll sheet formats cleanly', () => {
+    const ptaxSepCsv = [
+      'YADAV CONSTRUCTION',
+      'RIL Z2 PROJECT , KUTCHH',
+      'PROFESSIONAL TAX PAYABLE FOR THE MONTH OF SEPTEMBER 2026',
+      'Sr. No.,Name,Designation,Total Days,Leaves,Payable days,Net Salary,Payble Salary,Payable Gross,Payble Basic,Payble HRA,Payble CONV,Payble PF(12%),Payble ESIC(0.75),PT,Actual Deduction,Actual Basic,Actual HRA,Actual CONV,Actual Gross',
+      '1,Pavan Balkaran Yadav,OPERATOR,30,1,29,18725,17901,19333,9667,6767,2900,1160,73,200,1433,10000,7000,3000,20000',
+      '2,Kadir Bhoja Kathat,TRELOR DRIVER,30,4,26,18725,16028,17333,8667,6067,2600,1040,65,200,1305,10000,7000,3000,20000',
+      ',,,,,55,37450,33929,,,,,,,400,,,,,',
+    ].join('\n');
+
+    const sepPt = parsePtStatementCsv(ptaxSepCsv);
+    expect(sepPt.employeeCount).toBe(2);
+    expect(sepPt.totalPt).toBe(400);
+    expect(sepPt.errors).toEqual([]);
+
+    const sepHr = parseHrPayrollPtSheet(ptaxSepCsv);
+    expect(sepHr.metadata.period).toBe('2026-09');
+    expect(sepHr.totalExtractedPt).toBe(400);
+    expect(sepHr.rows[0]).toMatchObject({
+      name: 'Pavan Balkaran Yadav',
+      designation: 'OPERATOR',
+      basicPay: 10000,
+      hraPay: 7000,
+      otherAllowancePay: 3000,
+      lopDays: 1,
+      extractedPt: 200,
+    });
+
+    const ptaxJulyCsv = [
+      'SHLOKA INFRA',
+      'RIL Z2 PROJECT , KUTCHH',
+      'PROFESSIONAL TAX PAYABLE FOR THE MONTH OF JULY 2026',
+      'SR NO,Employee Name,Designation,Present,Wages For PF,Wages For ESI,OT Hours,OT Rs,Advance,Professinal Tax,LWF,Remarks,A/c 1,A/c 10,Bank Ac No,Bank Name,PH,CL,EL,OFF,LWP',
+      '1,SANTOSH GANESH JADHAV,PROJECT INCHARGE,27,15000,0,0,0,0,200,0,,1800,0,, ,0,0,0,4,0',
+      '2,GAUTAMBHAI GOPALBHAI PARMAR,HELPER,12,6667,0,0,0,0,0,0,,800,555,, ,0,0,0,4,15',
+      'Grand Total,,,,21667,0,0,0,0,200,0,,2600,555,,,,0,0,8,15',
+    ].join('\n');
+
+    const julyPt = parsePtStatementCsv(ptaxJulyCsv);
+    expect(julyPt.employeeCount).toBe(2);
+    expect(julyPt.totalPt).toBe(200);
+    expect(julyPt.errors).toEqual([]);
+
+    const julyHr = parseHrPayrollPtSheet(ptaxJulyCsv);
+    expect(julyHr.metadata).toEqual({
+      unitName: 'SHLOKA INFRA',
+      projectName: 'RIL Z2 PROJECT KUTCHH',
+      period: '2026-07',
+    });
+    expect(julyHr.totalExtractedPt).toBe(200);
+    expect(julyHr.rows[0]).toMatchObject({
+      name: 'SANTOSH GANESH JADHAV',
+      designation: 'PROJECT INCHARGE',
+      basicPay: 15000,
+      salaryTotal: 15000,
+      extractedPt: 200,
+    });
+    expect(julyHr.rows[1].extractedPt).toBe(0);
+  });
+
+  it('builds a valid PTax Excel and CSV template accepted by both Payment and HR parsers', () => {
+    const templateCsv = getPtPayrollTemplateCsv('NESTFAB ENGINEERING');
+    const xlsxCsv = convertXlsxBufferToCsvText(
+      getPtPayrollTemplateXlsx('NESTFAB ENGINEERING'),
+    );
+    for (const csvText of [templateCsv, xlsxCsv]) {
+      const paymentParsed = parsePtStatementCsv(csvText);
+      expect(paymentParsed.employeeCount).toBe(2);
+      expect(paymentParsed.totalPt).toBe(200);
+      expect(paymentParsed.errors).toEqual([]);
+
+      const hrParsed = parseHrPayrollPtSheet(csvText);
+      expect(hrParsed.metadata.unitName).toBe('NESTFAB ENGINEERING');
+      expect(hrParsed.metadata.period).toBe('2026-09');
+      expect(hrParsed.totalExtractedPt).toBe(200);
+      expect(hrParsed.rows).toHaveLength(2);
+    }
   });
 });
