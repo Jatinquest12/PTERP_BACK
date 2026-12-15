@@ -1,18 +1,75 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+  OnModuleInit,
+} from '@nestjs/common';
 import { InjectDrizzle } from '@nestjs/drizzle';
-import { desc, eq, sql } from 'drizzle-orm';
+import { desc, eq, inArray, sql } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
+import { createInitialSeedState } from '../common/seed-data.js';
 import type { RuleVersion } from '../common/types.js';
 import { ruleVersions, schema } from '../database/schema.js';
 
 @Injectable()
-export class RulePersistenceService {
+export class RulePersistenceService implements OnModuleInit {
+  private baselineSeeded = false;
+  private baselineSeedPromise: Promise<void> | null = null;
+
   constructor(
     @InjectDrizzle()
     private readonly database: NodePgDatabase<typeof schema>,
   ) {}
 
+  async onModuleInit(): Promise<void> {
+    try {
+      await this.ensureBaselineRulesSeeded();
+    } catch {
+      // Allow startup before initial migrations or during partial schema checks
+    }
+  }
+
+  private async ensureBaselineRulesSeeded(): Promise<void> {
+    if (this.baselineSeeded) return;
+    if (this.baselineSeedPromise) return this.baselineSeedPromise;
+    this.baselineSeedPromise = (async () => {
+      const [existingActive] = await this.database
+        .select({ id: ruleVersions.id })
+        .from(ruleVersions)
+        .where(inArray(ruleVersions.status, ['ACTIVE', 'ARCHIVED']))
+        .limit(1);
+      if (existingActive) {
+        this.baselineSeeded = true;
+        return;
+      }
+      const baselineRules = createInitialSeedState().ruleVersions;
+      for (const rule of baselineRules) {
+        await this.database
+          .insert(ruleVersions)
+          .values({
+            id: rule.id,
+            version: rule.version,
+            effectiveFrom: rule.effectiveFrom,
+            effectiveTo: rule.effectiveTo ?? null,
+            status: rule.status,
+            ruleData: rule,
+            preparedBy: rule.preparedBy,
+            preparedAt: new Date(rule.preparedAt),
+            approvedBy: rule.approvedBy ?? null,
+            approvedAt: rule.approvedAt ? new Date(rule.approvedAt) : null,
+            changeNote: rule.changeNote,
+          })
+          .onConflictDoNothing();
+      }
+      this.baselineSeeded = true;
+    })().finally(() => {
+      this.baselineSeedPromise = null;
+    });
+    return this.baselineSeedPromise;
+  }
+
   async list(): Promise<RuleVersion[]> {
+    await this.ensureBaselineRulesSeeded();
     const rows = await this.database
       .select()
       .from(ruleVersions)
@@ -36,6 +93,7 @@ export class RulePersistenceService {
       return rule;
     }
 
+    await this.ensureBaselineRulesSeeded();
     const [row] = await this.database
       .select({ ruleData: ruleVersions.ruleData })
       .from(ruleVersions)
