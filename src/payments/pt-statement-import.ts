@@ -99,7 +99,7 @@ export interface ParsedHrPayrollPtSheet {
   totalExtractedPt: number;
 }
 
-function parseCsv(text: string): string[][] {
+export function parseCsvMatrix(text: string): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
   let field = '';
@@ -286,7 +286,7 @@ export function extractPtStatementMetadata(csvText: string): {
   projectName?: string;
   period?: string;
 } {
-  const rows = parseCsv(csvText.replace(/^\uFEFF/, ''));
+  const rows = parseCsvMatrix(csvText.replace(/^\uFEFF/, ''));
   const headerRowIndex = rows.findIndex((row) => {
     const headers = row.map(normalizeHeader);
     return (
@@ -341,7 +341,7 @@ export function extractPtStatementMetadata(csvText: string): {
 }
 
 export function parsePtStatementCsv(csvText: string): ParsedPtStatement {
-  const rows = parseCsv(csvText.replace(/^\uFEFF/, ''));
+  const rows = parseCsvMatrix(csvText.replace(/^\uFEFF/, ''));
   if (rows.length < 2) {
     throw new BadRequestException(
       'CSV must contain a header row and at least one employee row.',
@@ -493,7 +493,7 @@ export function parsePtStatementCsv(csvText: string): ParsedPtStatement {
 }
 
 export function looksLikeHrPayrollPtSheet(csvText: string): boolean {
-  const rows = parseCsv(csvText.replace(/^\uFEFF/, ''));
+  const rows = parseCsvMatrix(csvText.replace(/^\uFEFF/, ''));
   return rows.slice(0, 20).some((row) => {
     const headers = row.map(normalizeHeader);
     const hasEmpCodeOrPan =
@@ -511,7 +511,7 @@ export function looksLikeHrPayrollPtSheet(csvText: string): boolean {
 }
 
 export function parseHrPayrollPtSheet(csvText: string): ParsedHrPayrollPtSheet {
-  const rows = parseCsv(csvText.replace(/^\uFEFF/, ''));
+  const rows = parseCsvMatrix(csvText.replace(/^\uFEFF/, ''));
   const metadata = extractPtStatementMetadata(csvText);
   const headerRowIndex = rows.findIndex((row) => {
     const headers = row.map(normalizeHeader);

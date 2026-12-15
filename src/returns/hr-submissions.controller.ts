@@ -219,6 +219,45 @@ export class HrSubmissionsController {
     return this.service.updateEmployeeBankDetails(req.auth!, id, body);
   }
 
+  @Get(':id/bank-template.csv')
+  async getBankTemplateCsv(
+    @Req() req: RequestWithAuth,
+    @Param('id') id: string,
+    @Res() res: Response,
+  ) {
+    const { filename, csvText } = await this.service.getBankTemplateCsv(
+      req.auth!,
+      id,
+    );
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(csvText);
+  }
+
+  @Post(':id/employee-bank-bulk')
+  bulkUploadEmployeeBankDetails(
+    @Req() req: RequestWithAuth,
+    @Param('id') id: string,
+    @Body() body: { csvText?: string; fileBase64?: string },
+  ) {
+    return this.service.bulkUploadEmployeeBankDetails(req.auth!, id, body);
+  }
+
+  @Get(':id/bank-payout.csv')
+  async getBankPayoutCsv(
+    @Req() req: RequestWithAuth,
+    @Param('id') id: string,
+    @Res() res: Response,
+  ) {
+    const { filename, csvText } = await this.service.exportBankPayoutCsv(
+      req.auth!,
+      id,
+    );
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(csvText);
+  }
+
   @Post(':id/salary-review')
   reviewSalaryPayout(
     @Req() req: RequestWithAuth,

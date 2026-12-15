@@ -670,12 +670,29 @@ export class EmployeesService {
 
   private async buildPayrollSheetBulkParse(unitId: string, csvText: string) {
     const parsed = parseHrPayrollPtSheet(csvText);
-    const existingUnitEmployees = await this.persistence.listEmployees([unitId]);
+    const [existingUnitEmployees, existingMonthlyPays, allBanks] =
+      await Promise.all([
+        this.persistence.listEmployees([unitId]),
+        parsed.metadata.period
+          ? this.persistence.getMonthlyPays(unitId, parsed.metadata.period)
+          : Promise.resolve([] as EmployeeMonthlyPay[]),
+        this.workflowPersistence
+          ? this.workflowPersistence.list<EmployeeBankProfile>('EMPLOYEE_BANK')
+          : Promise.resolve(this.storage.db.employeeBanks ?? []),
+      ]);
     const existingByName = new Map(
       existingUnitEmployees.map((emp) => [
         emp.name.trim().replace(/\s+/g, ' ').toLowerCase(),
         emp,
       ]),
+    );
+    const monthlyPayByEmpId = new Map(
+      existingMonthlyPays.map((mp) => [mp.employeeId, mp]),
+    );
+    const bankByEmpId = new Map(
+      allBanks
+        .filter((b) => b.unitId === unitId)
+        .map((b) => [b.employeeId, b]),
     );
     const usedCodes = new Set(
       existingUnitEmployees.map((emp) => emp.empCode.toUpperCase()),
@@ -725,6 +742,7 @@ export class EmployeesService {
       bankName?: string;
       ifscCode?: string;
       extractedPt?: number;
+      changes?: string[];
     }> = [];
 
     let panSeq = 1;
@@ -767,6 +785,54 @@ export class EmployeesService {
       const existing = existingByName.get(normalizedName);
       const empCode = existing ? existing.empCode : nextUniqueCode(row.serialNo);
       const pan = existing ? existing.pan : nextUniquePan();
+      const changes: string[] = [];
+      if (existing) {
+        const priorMp = monthlyPayByEmpId.get(existing.id);
+        const priorBank = bankByEmpId.get(existing.id);
+        const prevGross =
+          priorMp?.grossPay ??
+          existing.payHeads.basic +
+            existing.payHeads.da +
+            existing.payHeads.hra +
+            existing.payHeads.bonus +
+            existing.payHeads.otherAllowance;
+        if (Math.round(prevGross) !== Math.round(row.salaryTotal)) {
+          changes.push(
+            `Gross: ₹${Math.round(prevGross).toLocaleString('en-IN')} -> ₹${Math.round(row.salaryTotal).toLocaleString('en-IN')}`,
+          );
+        }
+        if (
+          row.netPayableSalary !== undefined &&
+          priorBank?.netPayableSalary !== undefined &&
+          Math.round(priorBank.netPayableSalary) !== Math.round(row.netPayableSalary)
+        ) {
+          changes.push(
+            `Net: ₹${Math.round(priorBank.netPayableSalary).toLocaleString('en-IN')} -> ₹${Math.round(row.netPayableSalary).toLocaleString('en-IN')}`,
+          );
+        }
+        if (
+          row.payableDays !== undefined &&
+          priorBank?.payableDays !== undefined &&
+          priorBank.payableDays !== row.payableDays
+        ) {
+          changes.push(`Days: ${priorBank.payableDays} -> ${row.payableDays}`);
+        }
+        if (
+          priorBank?.extractedPt !== undefined &&
+          Math.round(priorBank.extractedPt) !== Math.round(row.extractedPt)
+        ) {
+          changes.push(
+            `PT: ₹${Math.round(priorBank.extractedPt)} -> ₹${Math.round(row.extractedPt)}`,
+          );
+        } else if (
+          priorMp &&
+          Math.round(priorMp.computedPt) !== Math.round(row.extractedPt)
+        ) {
+          changes.push(
+            `PT: ₹${Math.round(priorMp.computedPt)} -> ₹${Math.round(row.extractedPt)}`,
+          );
+        }
+      }
 
       validRows.push({
         row: row.rowNumber,
@@ -797,6 +863,7 @@ export class EmployeesService {
         bankName: row.bankName,
         ifscCode: row.ifscCode,
         extractedPt: row.extractedPt,
+        ...(changes.length > 0 ? { changes } : {}),
       });
     }
 
@@ -981,6 +1048,7 @@ export class EmployeesService {
             bankAccountNo?: string;
             bankName?: string;
             ifscCode?: string;
+            extractedPt?: number;
           };
           const profileId = `BANK-${savedEmp.id}`;
           const priorBank = existingBanks.find((b) => b.id === profileId);
@@ -999,6 +1067,7 @@ export class EmployeesService {
             payableDays: bankRow.payableDays ?? priorBank?.payableDays,
             pfDeduction: bankRow.pfDeduction ?? priorBank?.pfDeduction,
             esicDeduction: bankRow.esicDeduction ?? priorBank?.esicDeduction,
+            extractedPt: bankRow.extractedPt ?? priorBank?.extractedPt,
             updatedAt: new Date().toISOString(),
           };
           if (this.workflowPersistence) {

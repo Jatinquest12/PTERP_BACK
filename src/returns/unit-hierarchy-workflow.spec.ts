@@ -441,6 +441,22 @@ describe('GIDC Unit Hierarchy & Phase 2 Consolidated PT Workflow', () => {
     expect(xyzImport2.importedCount).toBe(0);
     expect(xyzImport2.updatedCount).toBe(2);
 
+    // Pre-submission diff preview highlights salary/PT changes on re-upload
+    const xyzDiffSheet = [
+      'XYZ INDUSTRIES',
+      'PROFESSIONAL TAX PAYABLE FOR THE MONTH OF JULY 2026',
+      'SR NO,Employee Name,Designation,Present,Wages For PF,OT Rs,Professinal Tax',
+      '1,Pavan Balkaran Yadav,OPERATOR,27,15000,0,200',
+      '2,Amit Darshan Yadav,HELPER,26,13000,0,200',
+      'Grand Total,,,,28000,0,400',
+    ].join('\n');
+    const xyzDiffPreview = await employeesService.previewBulkUpload(xyzHrAuth, {
+      unitId: xyzUnit.id,
+      csvText: xyzDiffSheet,
+    });
+    const amitDiffRow = xyzDiffPreview.validRows.find((r) => r.name.includes('Amit'));
+    expect((amitDiffRow as { changes?: string[] })?.changes?.join(' ')).toContain('PT: ₹0 -> ₹200');
+
     // Separate Accounts Approval & Payouts for Net Payable Salary (with Bank Details) vs Consolidated PT
     const xyzAccSafe = await authService.createSubUser(xyzAuth, {
       username: 'acc@xyz.com',
@@ -454,6 +470,9 @@ describe('GIDC Unit Hierarchy & Phase 2 Consolidated PT Workflow', () => {
     });
     const xyzAccAuth = makeAuth(storage.db.users.find((u) => u.id === xyzAccSafe.id)!);
     const xyzDraft = await hrService.createOrSaveStatement(xyzHrAuth, { period: '2026-07', draft: false });
+    expect(xyzDraft.totalSheetExtractedPt).toBe(200);
+    expect(xyzDraft.employees[0].sheetExtractedPt).toBeDefined();
+    expect(xyzDraft.employees[0].ptVariance).toBe(0);
     const xyzSub = await hrService.submitToAccounts(xyzHrAuth, xyzDraft.id);
     expect(xyzSub.salaryApprovalStatus).toBe('PENDING_REVIEW');
 
@@ -464,20 +483,29 @@ describe('GIDC Unit Hierarchy & Phase 2 Consolidated PT Workflow', () => {
     const xyzSalApproved = await hrService.reviewSalaryPayout(xyzAccAuth, xyzSub.id, { decision: 'APPROVE' });
     expect(xyzSalApproved.salaryApprovalStatus).toBe('APPROVED');
 
-    // Bank details are optional; Accounts can add/update them optionally and then pay Net Salary
-    await hrService.updateEmployeeBankDetails(xyzAccAuth, xyzSub.id, {
-      items: xyzSub.employees.map((e, idx) => ({
-        employeeId: e.employeeId,
-        bankName: 'State Bank of India',
-        bankAccountNo: `3000111222${idx}`,
-        ifscCode: 'SBIN0001234',
-      })),
+    // Bank details are optional; Accounts can download template, bulk-upload CSV, or edit individually
+    const bankTpl = await hrService.getBankTemplateCsv(xyzAccAuth, xyzSub.id);
+    expect(bankTpl.csvText).toContain('Pavan Balkaran Yadav');
+    const filledBankCsv = [
+      'Emp Code,Employee Name,Bank Name,Account Number,IFSC Code,Net Payable Salary',
+      ...xyzSub.employees.map(
+        (e, idx) =>
+          `${e.empCode},"${e.name}",State Bank of India,3000111222${idx},SBIN0001234,${e.netPayableSalary ?? 10000}`,
+      ),
+    ].join('\n');
+    const bulkBankRes = await hrService.bulkUploadEmployeeBankDetails(xyzAccAuth, xyzSub.id, {
+      csvText: filledBankCsv,
     });
+    expect(bulkBankRes.updatedCount).toBe(2);
+    expect(bulkBankRes.unmatchedCount).toBe(0);
+
     const xyzSalPaid = await hrService.payNetSalaryBatch(xyzAccAuth, xyzSub.id, {
       paymentMode: 'NEFT_RTGS',
     });
     expect(xyzSalPaid.submission.salaryPaymentStatus).toBe('PAID');
     expect(xyzSalPaid.submission.salaryReceiptNo).toMatch(/^SAL-GIDC-XYZ-002-/);
+    const neftCsv = await hrService.exportBankPayoutCsv(xyzAccAuth, xyzSub.id);
+    expect(neftCsv.csvText).toContain('SBIN0001234');
     const salPdf = await hrService.generateSalaryReceiptPdf(xyzAccAuth, xyzSub.id);
     expect(salPdf.buffer.subarray(0, 5).toString()).toBe('%PDF-');
 
@@ -490,5 +518,14 @@ describe('GIDC Unit Hierarchy & Phase 2 Consolidated PT Workflow', () => {
     expect(xyzPtPaid.submission.receiptNo).toMatch(/^RCP-GIDC-XYZ-002-/);
     const ptPdf = await hrService.generateConsolidatedReceiptPdf(xyzAccAuth, xyzSub.id);
     expect(ptPdf.buffer.subarray(0, 5).toString()).toBe('%PDF-');
+
+    // History returns side-by-side Salary & PT settlement statuses
+    const julyHistory = await hrService.getPtHistory(xyzAccAuth, {
+      financialYear: '2026-27',
+      period: '2026-07',
+    });
+    expect(julyHistory.rows[0].paymentStatus).toBe('PAID');
+    expect(julyHistory.rows[0].salaryPaymentStatus).toBe('PAID');
+    expect(julyHistory.rows[0].salaryReceiptAvailable).toBe(true);
   });
 });

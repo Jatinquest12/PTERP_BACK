@@ -492,6 +492,7 @@ export interface EmployeeBankProfile {
   payableDays?: number;
   pfDeduction?: number;
   esicDeduction?: number;
+  extractedPt?: number;
   updatedAt: string;
 }
 
@@ -514,6 +515,9 @@ export interface HrPtSubmissionEmployeeItem {
   ifscCode?: string;
   bankName?: string;
   computedPt: number;
+  sheetExtractedPt?: number;
+  ptVariance?: number;
+  ptVarianceReason?: string;
   exemptionCode: string;
   trace: string[];
 }
@@ -533,6 +537,7 @@ export interface HrPtSubmissionRecord {
   exemptedEmployees: number;
   totalSalary: number;
   totalNetPayableSalary?: number;
+  totalSheetExtractedPt?: number;
   totalPtLiability: number;
   lateFee: number;
   interest: number;

@@ -34,6 +34,37 @@ import { EmployeePersistenceService } from '../employees/employee-persistence.se
 import { EngineService } from '../engine/engine.service.js';
 import { PaymentsService } from '../payments/payments.service.js';
 import { renderForm4ReceiptWithAnnexure } from '../payments/pt-form4-receipt.util.js';
+import { parseCsvMatrix } from '../payments/pt-statement-import.js';
+import { convertXlsxBufferToCsvText } from '../payments/xlsx-reader.js';
+
+function csvCell(value: string | number | undefined): string {
+  const text = String(value ?? '');
+  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+function normalizeHeaderKey(header: string): string {
+  return header.trim().toLowerCase().replace(/[^a-z0-9]+/g, '');
+}
+
+function describePtVarianceReason(
+  computedPt: number,
+  sheetExtractedPt: number | undefined,
+  lopDays: number | undefined,
+  exemptionCategory: string | undefined,
+): string | undefined {
+  if (sheetExtractedPt === undefined) return undefined;
+  if (computedPt === sheetExtractedPt) return 'Matches sheet PT';
+  if (computedPt === 0 && exemptionCategory && exemptionCategory !== 'NONE') {
+    return `Exempt (${exemptionCategory})`;
+  }
+  if (computedPt === 0 && (lopDays ?? 0) >= 15) {
+    return 'Worked < 15 days (Part-month rule)';
+  }
+  if (computedPt === 0) {
+    return 'PT-liable pay <= ₹12,000 slab';
+  }
+  return 'Gujarat PT statutory slab applied';
+}
 
 function computeFinancialYear(period: string): string {
   const [year, month] = period.split('-').map(Number);
@@ -377,6 +408,22 @@ export class HrSubmissionsService {
             : emp?.payHeads;
         const netPayableSalary =
           bank?.netPayableSalary ?? Math.max(0, res.ptLiablePay - res.computedPt);
+        const sheetExtractedPt =
+          bank?.extractedPt !== undefined &&
+          (!bank.lastPeriod || bank.lastPeriod === body.period)
+            ? bank.extractedPt
+            : undefined;
+        const ptVariance =
+          sheetExtractedPt !== undefined
+            ? res.computedPt - sheetExtractedPt
+            : undefined;
+        const exemptionCode = mp?.exemptionCode ?? emp?.exemptionCategory ?? 'NONE';
+        const ptVarianceReason = describePtVarianceReason(
+          res.computedPt,
+          sheetExtractedPt,
+          mp?.lopDays,
+          exemptionCode,
+        );
         return {
           employeeId: res.employeeId ?? emp?.id ?? res.empCode ?? res.name,
           empCode: res.empCode ?? emp?.empCode ?? '-',
@@ -395,7 +442,10 @@ export class HrSubmissionsService {
           ...(bank?.ifscCode ? { ifscCode: bank.ifscCode } : {}),
           ...(bank?.bankName ? { bankName: bank.bankName } : {}),
           computedPt: res.computedPt,
-          exemptionCode: mp?.exemptionCode ?? emp?.exemptionCategory ?? 'NONE',
+          ...(sheetExtractedPt !== undefined ? { sheetExtractedPt } : {}),
+          ...(ptVariance !== undefined ? { ptVariance } : {}),
+          ...(ptVarianceReason ? { ptVarianceReason } : {}),
+          exemptionCode,
           trace: res.trace,
         };
       },
@@ -410,6 +460,12 @@ export class HrSubmissionsService {
       (sum, item) => sum + (item.netPayableSalary ?? Math.max(0, item.ptLiablePay - item.computedPt)),
       0,
     );
+    const hasSheetPt = employees.some(
+      (item) => item.sheetExtractedPt !== undefined,
+    );
+    const totalSheetExtractedPt = hasSheetPt
+      ? employees.reduce((sum, item) => sum + (item.sheetExtractedPt ?? 0), 0)
+      : undefined;
     const applicableEmployees = employees.filter(
       (item) => item.computedPt > 0,
     ).length;
@@ -429,6 +485,7 @@ export class HrSubmissionsService {
       exemptedEmployees,
       totalSalary,
       totalNetPayableSalary,
+      totalSheetExtractedPt,
       totalPtLiability: unitCalc.grossPtTax,
       lateFee: unitCalc.lateFee,
       interest: unitCalc.interest,
@@ -468,6 +525,7 @@ export class HrSubmissionsService {
           exemptedEmployees: calc.exemptedEmployees,
           totalSalary: calc.totalSalary,
           totalNetPayableSalary: calc.totalNetPayableSalary,
+          totalSheetExtractedPt: calc.totalSheetExtractedPt,
           totalPtLiability: calc.totalPtLiability,
           lateFee: calc.lateFee,
           interest: calc.interest,
@@ -523,6 +581,7 @@ export class HrSubmissionsService {
       exemptedEmployees: calc.exemptedEmployees,
       totalSalary: calc.totalSalary,
       totalNetPayableSalary: calc.totalNetPayableSalary,
+      totalSheetExtractedPt: calc.totalSheetExtractedPt,
       totalPtLiability: calc.totalPtLiability,
       lateFee: calc.lateFee,
       interest: calc.interest,
@@ -798,6 +857,7 @@ export class HrSubmissionsService {
       exemptedEmployees: calc.exemptedEmployees,
       totalSalary: calc.totalSalary,
       totalNetPayableSalary: calc.totalNetPayableSalary,
+      totalSheetExtractedPt: calc.totalSheetExtractedPt,
       totalPtLiability: calc.totalPtLiability,
       lateFee: calc.lateFee,
       interest: calc.interest,
@@ -1457,6 +1517,8 @@ export class HrSubmissionsService {
         totalEmployees: current?.totalEmployees ?? 0,
         applicableEmployees: current?.applicableEmployees ?? 0,
         totalPtLiability: current?.totalPtLiability ?? 0,
+        totalNetPayableSalary: current?.totalNetPayableSalary,
+        totalSheetExtractedPt: current?.totalSheetExtractedPt,
         finalPayableAmount: current?.finalPayableAmount ?? 0,
         submittedAt: current?.submittedAt,
         submissionStatus: current?.status ?? 'NOT_CALCULATED',
@@ -1464,6 +1526,12 @@ export class HrSubmissionsService {
           current?.status === 'PAID'
             ? 'PAID'
             : challan?.status ?? (current ? 'PENDING' : 'NOT_APPLICABLE'),
+        salaryApprovalStatus: current?.salaryApprovalStatus ?? (current ? 'NOT_SUBMITTED' : undefined),
+        salaryPaymentStatus: current?.salaryPaymentStatus ?? (current ? 'UNPAID' : undefined),
+        salaryReceiptNo: current?.salaryReceiptNo,
+        salaryReceiptAvailable: Boolean(
+          current?.salaryPaymentStatus === 'PAID' && current?.salaryReceiptNo,
+        ),
         paymentDate: current?.paidAt,
         challanNo: current?.challanNo ?? challan?.challanNo,
         transactionId: current?.paymentTransactionId ?? challan?.gatewayRef,
@@ -1549,6 +1617,41 @@ export class HrSubmissionsService {
     };
   }
 
+  private async upsertEmployeeBankProfile(
+    unitId: string,
+    empItem: HrPtSubmissionEmployeeItem,
+    period: string,
+    existingBanks: EmployeeBankProfile[],
+    now: string,
+  ): Promise<void> {
+    const profileId = `BANK-${empItem.employeeId}`;
+    const prior = existingBanks.find((b) => b.id === profileId);
+    const nextBank: EmployeeBankProfile = {
+      id: profileId,
+      unitId,
+      employeeId: empItem.employeeId,
+      empCode: empItem.empCode,
+      employeeName: empItem.name,
+      bankAccountNo: empItem.bankAccountNo ?? prior?.bankAccountNo,
+      ifscCode: empItem.ifscCode ?? prior?.ifscCode,
+      bankName: empItem.bankName ?? prior?.bankName,
+      lastPeriod: period,
+      netPayableSalary: empItem.netPayableSalary ?? prior?.netPayableSalary,
+      payableDays: empItem.payableDays ?? prior?.payableDays,
+      pfDeduction: empItem.pfDeduction ?? prior?.pfDeduction,
+      esicDeduction: empItem.esicDeduction ?? prior?.esicDeduction,
+      extractedPt: empItem.sheetExtractedPt ?? prior?.extractedPt,
+      updatedAt: now,
+    };
+    if (this.workflowPersistence) {
+      await this.workflowPersistence.upsert('EMPLOYEE_BANK', nextBank);
+    } else {
+      const idx = existingBanks.findIndex((b) => b.id === profileId);
+      if (idx >= 0) existingBanks[idx] = nextBank;
+      else existingBanks.unshift(nextBank);
+    }
+  }
+
   async updateEmployeeBankDetails(
     auth: AuthenticatedContext,
     id: string,
@@ -1576,6 +1679,9 @@ export class HrSubmissionsService {
       );
     }
     const itemsMap = new Map((body.items ?? []).map((i) => [i.employeeId, i]));
+    const existingBanks = this.workflowPersistence
+      ? await this.workflowPersistence.list<EmployeeBankProfile>('EMPLOYEE_BANK')
+      : (this.storage.db.employeeBanks ??= []);
     const now = new Date().toISOString();
 
     for (const empItem of record.employees) {
@@ -1606,33 +1712,15 @@ export class HrSubmissionsService {
       if (ifsc !== undefined) empItem.ifscCode = ifsc || undefined;
       if (bank !== undefined) empItem.bankName = bank || undefined;
 
-      const profileId = `BANK-${empItem.employeeId}`;
-      const existingBanks = this.workflowPersistence
-        ? await this.workflowPersistence.list<EmployeeBankProfile>('EMPLOYEE_BANK')
-        : (this.storage.db.employeeBanks ??= []);
-      const prior = existingBanks.find((b) => b.id === profileId);
-      const nextBank: EmployeeBankProfile = {
-        id: profileId,
+      await this.upsertEmployeeBankProfile(
         unitId,
-        employeeId: empItem.employeeId,
-        empCode: empItem.empCode,
-        employeeName: empItem.name,
-        bankAccountNo: empItem.bankAccountNo ?? prior?.bankAccountNo,
-        ifscCode: empItem.ifscCode ?? prior?.ifscCode,
-        bankName: empItem.bankName ?? prior?.bankName,
-        lastPeriod: record.period,
-        netPayableSalary: empItem.netPayableSalary ?? prior?.netPayableSalary,
-        updatedAt: now,
-      };
-      if (this.workflowPersistence) {
-        await this.workflowPersistence.upsert('EMPLOYEE_BANK', nextBank);
-      } else {
-        const idx = existingBanks.findIndex((b) => b.id === profileId);
-        if (idx >= 0) existingBanks[idx] = nextBank;
-        else existingBanks.unshift(nextBank);
-        this.storage.save();
-      }
+        empItem,
+        record.period,
+        existingBanks,
+        now,
+      );
     }
+    if (!this.workflowPersistence) this.storage.save();
 
     record.totalNetPayableSalary = record.employees.reduce(
       (sum, e) =>
@@ -1649,6 +1737,237 @@ export class HrSubmissionsService {
     });
     await this.saveSubmission(record, false);
     return record;
+  }
+
+  async getBankTemplateCsv(
+    auth: AuthenticatedContext,
+    id: string,
+  ): Promise<{ filename: string; csvText: string }> {
+    const unitId = this.assertUnitActor(auth, [
+      'ACCOUNTS_STATEMENT_REVIEW',
+      'ACCOUNTS_PAYMENT_INITIATE',
+      'ACCOUNTS_SUBMISSIONS_VIEW',
+    ]);
+    const record = await this.findSubmission(id);
+    if (!record || record.unitId !== unitId) {
+      throw new NotFoundException('Submission not found in your unit');
+    }
+    const header =
+      'Emp Code,Employee Name,Bank Name,Account Number,IFSC Code,Net Payable Salary';
+    const lines = record.employees.map((e) =>
+      [
+        csvCell(e.empCode),
+        csvCell(e.name),
+        csvCell(e.bankName ?? ''),
+        csvCell(e.bankAccountNo ?? ''),
+        csvCell(e.ifscCode ?? ''),
+        csvCell(
+          e.netPayableSalary ?? Math.max(0, e.ptLiablePay - e.computedPt),
+        ),
+      ].join(','),
+    );
+    return {
+      filename: `${record.submissionNo}_bank_template.csv`,
+      csvText: [header, ...lines].join('\n'),
+    };
+  }
+
+  async bulkUploadEmployeeBankDetails(
+    auth: AuthenticatedContext,
+    id: string,
+    body: { csvText?: string; fileBase64?: string },
+  ) {
+    const unitId = this.assertUnitActor(auth, [
+      'ACCOUNTS_STATEMENT_REVIEW',
+      'ACCOUNTS_PAYMENT_INITIATE',
+    ]);
+    const record = await this.findSubmission(id);
+    if (!record || record.unitId !== unitId) {
+      throw new NotFoundException('Submission not found in your unit');
+    }
+    if (record.salaryPaymentStatus === 'PAID') {
+      throw new BadRequestException(
+        'Cannot modify bank account details after salary payout is completed.',
+      );
+    }
+
+    let rawCsv = body.csvText ?? '';
+    if (!rawCsv.trim() && body.fileBase64) {
+      const cleaned = body.fileBase64.replace(/^data:[^;]+;base64,/, '').trim();
+      const buffer = Buffer.from(cleaned, 'base64');
+      if (buffer.subarray(0, 2).toString('utf8') === 'PK') {
+        rawCsv = convertXlsxBufferToCsvText(buffer);
+      } else {
+        rawCsv = buffer.toString('utf8');
+      }
+    }
+    if (!rawCsv.trim()) {
+      throw new BadRequestException('Upload a CSV or Excel (.xlsx) bank details file.');
+    }
+
+    const matrix = parseCsvMatrix(rawCsv.replace(/^\uFEFF/, ''));
+    if (matrix.length < 2) {
+      throw new BadRequestException('Bank details file must contain a header row and at least one employee row.');
+    }
+    const headers = matrix[0].map(normalizeHeaderKey);
+    const findCol = (aliases: string[]) =>
+      headers.findIndex((h) => aliases.some((a) => h === a || h.includes(a)));
+    const empCodeIdx = findCol(['empcode', 'employeecode', 'code']);
+    const nameIdx = findCol(['employeename', 'name']);
+    const bankNameIdx = findCol(['bankname', 'bank']);
+    const acctIdx = findCol(['accountnumber', 'bankaccountno', 'accountno', 'acno']);
+    const ifscIdx = findCol(['ifsccode', 'ifsc']);
+    const netIdx = findCol(['netpayablesalary', 'netpayable', 'netsalary', 'payblesalary']);
+
+    if (empCodeIdx < 0 && nameIdx < 0) {
+      throw new BadRequestException(
+        'Bank details sheet must include an Emp Code or Employee Name column.',
+      );
+    }
+
+    const byCode = new Map(
+      record.employees.map((e) => [e.empCode.trim().toUpperCase(), e]),
+    );
+    const byName = new Map(
+      record.employees.map((e) => [
+        e.name.trim().replace(/\s+/g, ' ').toLowerCase(),
+        e,
+      ]),
+    );
+    const existingBanks = this.workflowPersistence
+      ? await this.workflowPersistence.list<EmployeeBankProfile>('EMPLOYEE_BANK')
+      : (this.storage.db.employeeBanks ??= []);
+    const now = new Date().toISOString();
+
+    let updatedCount = 0;
+    const unmatchedRows: Array<{ row: number; ref: string; reason: string }> = [];
+
+    for (let i = 1; i < matrix.length; i += 1) {
+      const cols = matrix[i];
+      const code = empCodeIdx >= 0 ? (cols[empCodeIdx] ?? '').trim().toUpperCase() : '';
+      const nameKey =
+        nameIdx >= 0
+          ? (cols[nameIdx] ?? '').trim().replace(/\s+/g, ' ').toLowerCase()
+          : '';
+      const empItem = (code && byCode.get(code)) || (nameKey && byName.get(nameKey)) || undefined;
+      if (!empItem) {
+        if (code || nameKey) {
+          unmatchedRows.push({
+            row: i + 1,
+            ref: code || nameKey,
+            reason: 'Employee not found in this submission',
+          });
+        }
+        continue;
+      }
+
+      const acct = acctIdx >= 0 ? (cols[acctIdx] ?? '').trim() : undefined;
+      const ifsc = ifscIdx >= 0 ? (cols[ifscIdx] ?? '').trim().toUpperCase() : undefined;
+      const bank = bankNameIdx >= 0 ? (cols[bankNameIdx] ?? '').trim() : undefined;
+      const netRaw = netIdx >= 0 ? (cols[netIdx] ?? '').replace(/[,₹\s]/g, '').trim() : '';
+
+      if (acct && !/^[A-Z0-9]{5,24}$/i.test(acct)) {
+        unmatchedRows.push({
+          row: i + 1,
+          ref: empItem.empCode,
+          reason: `Invalid bank account number for ${empItem.name}`,
+        });
+        continue;
+      }
+      if (ifsc && !/^[A-Z]{4}0[A-Z0-9]{6}$/i.test(ifsc)) {
+        unmatchedRows.push({
+          row: i + 1,
+          ref: empItem.empCode,
+          reason: `Invalid 11-character IFSC code for ${empItem.name}`,
+        });
+        continue;
+      }
+      if (netRaw) {
+        const netNum = Number(netRaw);
+        if (!Number.isFinite(netNum) || netNum < 0) {
+          unmatchedRows.push({
+            row: i + 1,
+            ref: empItem.empCode,
+            reason: `Invalid Net Payable amount for ${empItem.name}`,
+          });
+          continue;
+        }
+        empItem.netPayableSalary = Math.round(netNum);
+      }
+      if (acct !== undefined && acct.length > 0) empItem.bankAccountNo = acct;
+      if (ifsc !== undefined && ifsc.length > 0) empItem.ifscCode = ifsc;
+      if (bank !== undefined && bank.length > 0) empItem.bankName = bank;
+
+      await this.upsertEmployeeBankProfile(
+        unitId,
+        empItem,
+        record.period,
+        existingBanks,
+        now,
+      );
+      updatedCount += 1;
+    }
+
+    if (!this.workflowPersistence) this.storage.save();
+
+    record.totalNetPayableSalary = record.employees.reduce(
+      (sum, e) =>
+        sum + (e.netPayableSalary ?? Math.max(0, e.ptLiablePay - e.computedPt)),
+      0,
+    );
+    record.updatedAt = now;
+    record.history.unshift({
+      at: now,
+      actorId: auth.user.id,
+      actorName: auth.user.fullName,
+      action: 'SALARY_BANK_BULK_IMPORTED',
+      note: `Bulk updated bank details for ${updatedCount} employee(s) (${unmatchedRows.length} unmatched)`,
+    });
+    await this.saveSubmission(record, false);
+    return {
+      updatedCount,
+      unmatchedCount: unmatchedRows.length,
+      unmatchedRows,
+      submission: record,
+    };
+  }
+
+  async exportBankPayoutCsv(
+    auth: AuthenticatedContext,
+    id: string,
+  ): Promise<{ filename: string; csvText: string }> {
+    const unitId = this.assertUnitActor(auth, [
+      'ACCOUNTS_SUBMISSIONS_VIEW',
+      'ACCOUNTS_STATEMENT_REVIEW',
+      'ACCOUNTS_PAYMENT_INITIATE',
+      'ACCOUNTS_RECEIPT_DOWNLOAD',
+    ]);
+    const record = await this.findSubmission(id);
+    if (!record || record.unitId !== unitId) {
+      throw new NotFoundException('Submission not found in your unit');
+    }
+    const header =
+      'Sr No,Emp Code,Employee Name,Bank Name,Account Number,IFSC Code,Net Payable Salary,Period,Unit Name,Submission Ref,Salary Receipt No,Payment Status';
+    const lines = record.employees.map((e, idx) =>
+      [
+        idx + 1,
+        csvCell(e.empCode),
+        csvCell(e.name),
+        csvCell(e.bankName ?? ''),
+        csvCell(e.bankAccountNo ?? ''),
+        csvCell(e.ifscCode ?? ''),
+        e.netPayableSalary ?? Math.max(0, e.ptLiablePay - e.computedPt),
+        csvCell(record.period),
+        csvCell(record.unitName),
+        csvCell(record.submissionNo),
+        csvCell(record.salaryReceiptNo ?? 'PENDING'),
+        csvCell(record.salaryPaymentStatus ?? 'UNPAID'),
+      ].join(','),
+    );
+    return {
+      filename: `${record.submissionNo}_neft_bank_payout.csv`,
+      csvText: [header, ...lines].join('\n'),
+    };
   }
 
   async reviewSalaryPayout(
