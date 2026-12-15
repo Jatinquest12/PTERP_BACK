@@ -32,12 +32,7 @@ import {
 import { EmployeePersistenceService } from '../employees/employee-persistence.service.js';
 import { EngineService } from '../engine/engine.service.js';
 import { PaymentsService } from '../payments/payments.service.js';
-import {
-  amountInEnglishWords,
-  formatPeriodMonthYearUpper,
-  formatReceiptDateDDMMYYYY,
-  registerReceiptFonts,
-} from '../payments/pt-form4-receipt.util.js';
+import { renderForm4ReceiptWithAnnexure } from '../payments/pt-form4-receipt.util.js';
 
 function computeFinancialYear(period: string): string {
   const [year, month] = period.split('-').map(Number);
@@ -818,6 +813,7 @@ export class HrSubmissionsService {
       'PT_STATEMENT_SUBMIT',
       'PT_PAYMENT_VIEW',
       'ACCOUNTS_SUBMISSIONS_VIEW',
+      'ACCOUNTS_RECEIPT_DOWNLOAD',
       'UNIT_REPORTS_VIEW',
     ]);
     const list = await this.listWorkflow<HrPtSubmissionRecord>(
@@ -841,6 +837,7 @@ export class HrSubmissionsService {
       'PT_STATEMENT_SUBMIT',
       'PT_PAYMENT_VIEW',
       'ACCOUNTS_SUBMISSIONS_VIEW',
+      'ACCOUNTS_RECEIPT_DOWNLOAD',
       'UNIT_REPORTS_VIEW',
     ]);
     const submission = await this.findSubmission(id);
@@ -1322,6 +1319,16 @@ export class HrSubmissionsService {
       totalAmountPaid: record.finalPayableAmount,
       paymentStatus: record.status,
       paidBy: record.paidByName ?? '-',
+      employees: record.employees.map((item) => ({
+        employeeId: item.employeeId,
+        empCode: item.empCode,
+        employeeName: item.name,
+        designation: item.designation ?? '',
+        department: item.department ?? '',
+        ptLiablePay: item.ptLiablePay,
+        ptAmount: item.computedPt,
+        exemptionCode: item.exemptionCode || 'NONE',
+      })),
     };
   }
 
@@ -1463,257 +1470,41 @@ export class HrSubmissionsService {
     const receipt = await this.getConsolidatedReceiptData(auth, id);
     const buffer = await renderPdfBuffer(
       (doc) => {
-        const fonts = registerReceiptFonts(doc);
-        const left = 36;
-        const right = doc.page.width - 36;
-        const width = right - left;
-        const dateShort = formatReceiptDateDDMMYYYY(receipt.paymentDate);
-        const particulars = `${formatPeriodMonthYearUpper(receipt.period)} ${receipt.unitName.toUpperCase()} PROFESSIONAL TAX RECEIVE`;
-        const auditLine = `Challan: ${receipt.challanNumber} | Employees: ${receipt.totalEmployees} (${receipt.applicableEmployees} liable) | Ref: ${receipt.submissionNo}`;
-
-        // Outer subtle receipt border
-        doc
-          .rect(left - 10, 22, width + 20, doc.page.height - 44)
-          .lineWidth(0.6)
-          .strokeColor('#cbd5e1')
-          .stroke();
-
-        // Top header matching Form-4 Gujarati layout
-        doc
-          .fillColor('#0f172a')
-          .font(fonts.bold)
-          .fontSize(12)
-          .text(
-            `${receipt.estateName.toUpperCase()} · ${receipt.gidcUnitId}`,
-            left,
-            32,
-            { width: width - 48, align: 'center' },
-          );
-        doc
-          .font(fonts.regular)
-          .fontSize(8.5)
-          .fillColor('#334155')
-          .text(fonts.hasGujarati ? 'અન્ય' : 'OTHER', right - 44, 34, {
-            width: 44,
-            align: 'right',
-          });
-
-        doc
-          .font(fonts.bold)
-          .fontSize(10.5)
-          .fillColor('#0f172a')
-          .text(fonts.hasGujarati ? 'પહોંચ' : 'OFFICIAL RECEIPT', left, 54);
-        doc
-          .font(fonts.regular)
-          .fontSize(8)
-          .fillColor('#334155')
-          .text(
-            fonts.hasGujarati
-              ? '(પંચાયત હિસાબનો નમુનો ક્રમાંક-૪)(તબદિલ ન કરી શકાય તેવી અસલ પહોંચ જુઓ નિયમ-૫)'
-              : '(Panchayat Account Form No. 4 — Non-Transferable Original Receipt, Rule 5)',
-            left,
-            68,
-            { width: width - 125 },
-          );
-
-        // Party details block (left) + circular blue official stamp (right)
-        let y = 92;
-        doc.font(fonts.regular).fontSize(9).fillColor('#334155');
-        doc.text(fonts.hasGujarati ? 'શ્રી' : 'Shree', left, y, { width: 58 });
-        doc
-          .font(fonts.bold)
-          .fillColor('#0f172a')
-          .text(`:   ${receipt.unitName.toUpperCase()}`, left + 60, y, {
-            width: width - 190,
-          });
-
-        y += 18;
-        doc.font(fonts.regular).fillColor('#334155');
-        doc.text(fonts.hasGujarati ? 'ખાતું' : 'Account', left, y, { width: 58 });
-        doc
-          .fillColor('#0f172a')
-          .text(
-            fonts.hasGujarati ? ':   વ્યવસાય વેરો' : ':   Professional Tax',
-            left + 60,
-            y,
-            { width: width - 190 },
-          );
-
-        y += 18;
-        doc.fillColor('#334155');
-        doc.text(fonts.hasGujarati ? 'સરનામું' : 'Address', left, y, { width: 58 });
-        doc
-          .font(fonts.bold)
-          .fillColor('#0f172a')
-          .text(`:   ${receipt.unitAddress.toUpperCase()}`, left + 60, y, {
-            width: width - 190,
-          });
-
-        // Official circular blue seal on top-right
-        const sealX = right - 64;
-        const sealY = 104;
-        doc.save();
-        doc
-          .circle(sealX, sealY, 38)
-          .lineWidth(1.4)
-          .strokeColor('#1e40af')
-          .stroke();
-        doc
-          .circle(sealX, sealY, 34)
-          .lineWidth(0.5)
-          .strokeColor('#1e40af')
-          .stroke();
-        doc
-          .fillColor('#1e40af')
-          .font(fonts.bold)
-          .fontSize(6.8)
-          .text(
-            fonts.hasGujarati ? 'GIDC ગુજરાત' : 'GUJARAT GIDC',
-            sealX - 30,
-            sealY - 19,
-            { width: 60, align: 'center' },
-          )
-          .text(
-            fonts.hasGujarati ? 'વ્યવસાય વેરો' : 'PROFESSIONAL TAX',
-            sealX - 30,
-            sealY - 6,
-            { width: 60, align: 'center' },
-          )
-          .fontSize(6)
-          .text('VERIFIED PAID', sealX - 30, sealY + 7, {
-            width: 60,
-            align: 'center',
-          });
-        doc.restore();
-
-        // Divider above 4-column table
-        y += 28;
-        doc
-          .moveTo(left, y)
-          .lineTo(right, y)
-          .lineWidth(0.8)
-          .strokeColor('#94a3b8')
-          .stroke();
-
-        // 4-Column Form-4 Receipt Table
-        const col1 = left;
-        const col2 = left + 125;
-        const col3 = left + 210;
-        const col4 = right - 75;
-        y += 8;
-        doc.font(fonts.bold).fontSize(9).fillColor('#0f172a');
-        doc
-          .text(fonts.hasGujarati ? 'પહોંચ નં.' : 'Receipt No.', col1, y, {
-            width: 120,
-          })
-          .text(fonts.hasGujarati ? 'પહોંચ તારીખ' : 'Receipt Date', col2, y, {
-            width: 80,
-          })
-          .text(fonts.hasGujarati ? 'વિગત' : 'Particulars', col3, y, {
-            width: col4 - col3 - 10,
-            align: 'center',
-          })
-          .text(fonts.hasGujarati ? 'રકમ' : 'Amount', col4, y, {
-            width: 75,
-            align: 'right',
-          });
-
-        y += 20;
-        doc
-          .font(fonts.bold)
-          .fontSize(8.8)
-          .fillColor('#0f172a')
-          .text(receipt.receiptNumber, col1, y, { width: 120 })
-          .font(fonts.regular)
-          .text(dateShort, col2, y, { width: 80 })
-          .text(particulars, col3, y, {
-            width: col4 - col3 - 10,
-            align: 'center',
-          })
-          .font(fonts.bold)
-          .text(String(receipt.totalAmountPaid), col4, y, {
-            width: 75,
-            align: 'right',
-          });
-
-        doc
-          .font(fonts.regular)
-          .fontSize(7)
-          .fillColor('#475569')
-          .text(auditLine, col3, y + 26, {
-            width: col4 - col3 - 10,
-            align: 'center',
-          });
-
-        // Bottom horizontal divider
-        y += 58;
-        doc
-          .moveTo(left, y)
-          .lineTo(right, y)
-          .lineWidth(0.8)
-          .strokeColor('#94a3b8')
-          .stroke();
-
-        // Footer: Words, Cheque/Bank/Txn info, and Right-hand Signatory
-        y += 12;
-        doc.font(fonts.regular).fontSize(8.5).fillColor('#0f172a');
-        doc.text(
-          `${fonts.hasGujarati ? 'કુલ રૂપિયા શબ્દોમાં' : 'Total in Words'}   :   ${amountInEnglishWords(receipt.totalAmountPaid)}`,
-          left,
-          y,
-          { width: width - 165 },
-        );
-
-        y += 20;
-        doc.fontSize(8).fillColor('#334155');
-        doc.text(
-          fonts.hasGujarati
-            ? 'ચેકથી મળેલ નાણાં વસુલાત ને આધીન છે'
-            : 'Subject to realisation of online/bank instrument',
-          left,
-          y,
-          { width: 185 },
-        );
-        doc.text(
-          `${fonts.hasGujarati ? 'બેંકનું નામ/ શાખા' : 'Mode / Bank'}  :  ${receipt.paymentMode}`,
-          left + 195,
-          y,
-          { width: width - 360 },
-        );
-        doc.text(
-          `${fonts.hasGujarati ? 'ચેક નંબર/ તારીખ' : 'Txn ID / Date'}  :  ${receipt.paymentTransactionId} / ${dateShort}`,
-          left + 195,
-          y + 15,
-          { width: width - 360 },
-        );
-
-        // Authorized signature block bottom-right
-        doc
-          .font('Helvetica-Oblique')
-          .fontSize(11)
-          .fillColor('#1e3a8a')
-          .text(receipt.paidBy || 'Authorised Officer', right - 155, y - 6, {
-            width: 155,
-            align: 'center',
-          });
-        doc
-          .font(fonts.bold)
-          .fontSize(8.5)
-          .fillColor('#0f172a')
-          .text(
-            fonts.hasGujarati
-              ? 'તલાટી-સહમંત્રી / અધિકૃત અધિકારી'
-              : 'Authorised Signatory',
-            right - 165,
-            y + 12,
-            { width: 165, align: 'center' },
-          )
-          .font(fonts.regular)
-          .fontSize(8)
-          .text(`${receipt.estateName} · GIDC`, right - 165, y + 25, {
-            width: 165,
-            align: 'center',
-          });
+        renderForm4ReceiptWithAnnexure(doc, {
+          receiptNumber: receipt.receiptNumber,
+          receiptDateIso: receipt.paymentDate,
+          period: receipt.period,
+          headerLocation: `${receipt.estateName.toUpperCase()} · ${receipt.gidcUnitId}`,
+          unitName: receipt.unitName,
+          unitAddress: receipt.unitAddress,
+          sealTitle: receipt.estateName,
+          paymentMode: receipt.paymentMode,
+          transactionId: receipt.paymentTransactionId,
+          challanNumber: receipt.challanNumber,
+          submissionNo: receipt.submissionNo,
+          signatoryName: receipt.paidBy !== '-' ? receipt.paidBy : 'Authorised Officer',
+          signatoryOffice: receipt.estateName,
+          signatoryDistrict: 'GIDC, ગુજરાત.',
+          totalEmployees: receipt.totalEmployees,
+          applicableEmployees: receipt.applicableEmployees,
+          totalPtAmount: receipt.totalPtAmount,
+          lateFee: receipt.lateFee,
+          interest: receipt.interest,
+          adjustments: receipt.adjustments,
+          totalAmountPaid: receipt.totalAmountPaid,
+          employees: receipt.employees.map((item) => ({
+            empCode: item.empCode,
+            employeeName: item.employeeName,
+            salary: item.ptLiablePay,
+            ptAmount: item.ptAmount,
+            remark:
+              item.exemptionCode && item.exemptionCode !== 'NONE'
+                ? item.exemptionCode
+                : item.ptAmount === 0
+                  ? 'Exempt'
+                  : 'Applicable',
+          })),
+        });
       },
       { size: 'A5', layout: 'landscape', margin: 28 },
     );
